@@ -4,54 +4,266 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#0c1416">
+<meta name="theme-color" content="#1c1c1c">
+<meta name="format-detection" content="telephone=no">
 <title>Shade Cam</title>
 <style>
+  /* Only neutral greys: a coloured page would change how the eye judges the fabric. */
+  :root { --page: #1c1c1c; --panel: #2b2b2b; --line: #565656; --text: #f4f4f4; --soft: #c2c2c2; --booth: #8e8e8e; --ink: #0d0d0d; --ok: #5fce8d; --warn: #f3bd45; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; background: #0c1416; color: #f3f5f4; font: 16px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; }
-  body { padding: env(safe-area-inset-top) 12px calc(env(safe-area-inset-bottom) + 16px); max-width: 560px; margin: 0 auto; }
-  h1 { font-size: 17px; margin: 8px 0 6px; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; background: var(--page); color: var(--text); font: 16px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-text-size-adjust: 100%; }
+  body { max-width: 560px; margin: 0 auto; padding: env(safe-area-inset-top) 12px calc(env(safe-area-inset-bottom) + 20px); }
+  h1 { font-size: 17px; margin: 0; white-space: nowrap; }
+  h2 { font-size: 17px; margin: 18px 0 6px; }
+  h3 { font-size: 16px; margin: 0; }
+  p { margin: 6px 0; }
+  .code, .num { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+
+  header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; }
+  .tabs { display: flex; background: var(--panel); border-radius: 10px; padding: 3px; }
+  .tabs button { flex: none; min-height: 36px; padding: 6px 12px; border: 0; border-radius: 8px; background: none; color: var(--soft); font-size: 15px; }
+  .tabs button[aria-pressed=true] { background: var(--text); color: var(--ink); }
+
+  button { font: inherit; font-weight: 600; min-height: 48px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); flex: 1; }
+  button.main { background: var(--text); border-color: var(--text); color: var(--ink); }
+  button:disabled { opacity: .45; }
+  button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  .row { display: flex; gap: 8px; margin-top: 8px; }
+  input, select { font: inherit; min-height: 48px; width: 100%; min-width: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+
   #wrap { display: flex; justify-content: center; }
   /* The picture's exact width and height are set in fitStage(), from the camera's own shape */
   #stage { position: relative; flex: none; background: #000; border-radius: 10px; overflow: hidden; }
-  #stage.idle { width: 100%; height: 46vh; }
+  #stage.idle { width: 100%; background: none; }
+  #stage.idle video { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  #stage.idle #guide { display: none; }
+  #stage:not(.idle) #card { display: none; }
   video { width: 100%; height: 100%; display: block; object-fit: fill; }
-  .box { position: absolute; border: 3px solid #fff; }
-  .box span { position: absolute; left: -3px; top: 100%; background: rgba(0,0,0,.65); color: #fff; font-size: 12px; font-weight: 600; padding: 2px 6px; white-space: nowrap; }
-  #headline { font-size: 21px; font-weight: 700; margin: 10px 0 2px; }
-  #detail { margin: 12px 0 4px; color: #d3dbda; white-space: pre-line; min-height: 4.4em; }
-  #about { color: #93a3a5; font-size: 13px; margin: 18px 0 0; }
-  .row { display: flex; gap: 8px; margin-top: 8px; }
-  button { flex: 1; font: inherit; font-weight: 600; padding: 13px 8px; border-radius: 10px; border: 1px solid #56686b; background: #1d2b2e; color: #f3f5f4; }
-  button.main { background: #0f7d8c; border-color: #0f7d8c; }
-  button:disabled { opacity: .45; }
-  details { margin-top: 18px; color: #d3dbda; }
-  summary { font-weight: 600; color: #f3f5f4; padding: 6px 0; }
-  li { margin: 4px 0; }
-  [hidden] { display: none !important; }
+  #card { display: block; width: 100%; max-height: 42vh; }
+  .box { position: absolute; border: 3px solid #fff; box-shadow: 0 0 0 1.5px rgba(0,0,0,.6), inset 0 0 0 1.5px rgba(0,0,0,.6); }
+  .box.dashed { border-style: dashed; border-width: 2px; box-shadow: none; outline: 1px solid rgba(0,0,0,.45); }
+  .box.good { border-color: var(--ok); }
+  .box span { position: absolute; left: 0; bottom: 0; background: rgba(0,0,0,.72); color: #fff; font-size: 12px; font-weight: 600; line-height: 1.3; padding: 2px 6px; white-space: nowrap; }
+  .box.dashed span { bottom: auto; top: 0; }
+  .box.under span { left: -3px; bottom: auto; top: 100%; }
+
+  /* Grey panel around every colour, like the inside of a light booth */
+  .booth { background: var(--booth); color: var(--ink); border-radius: 10px; padding: 10px; }
+  #meter { display: flex; align-items: center; gap: 12px; margin-top: 8px; padding: 8px; }
+  #meterswatch { width: 64px; height: 64px; border-radius: 6px; flex: none; }
+  #meterhex { font-size: 27px; font-weight: 700; line-height: 1.15; }
+  #meterrgb { font-size: 16px; }
+  .empty { background: repeating-linear-gradient(45deg, #a2a2a2 0 6px, #8e8e8e 6px 12px); }
+  #headline { font-size: 19px; font-weight: 700; margin: 10px 0 0; line-height: 1.25; }
+  #detail { margin: 3px 0 0; color: var(--soft); white-space: pre-line; }
+  .state { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--soft); font-size: 14px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--warn); flex: none; }
+  .dot.ok { background: var(--ok); }
+
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .pair.photo { grid-template-columns: 1fr; }
+  figure { margin: 0; }
+  figcaption { font-size: 13px; margin-top: 4px; }
+  #swatch { aspect-ratio: 1; border-radius: 6px; }
+  .photo #swatch { aspect-ratio: auto; height: 84px; }
+  #shot { position: relative; line-height: 0; }
+  #picture { width: 100%; border-radius: 6px; cursor: crosshair; touch-action: manipulation; }
+  #mark { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1.5px #000, inset 0 0 0 1.5px #000; pointer-events: none; }
+  .line { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; }
+  #hex { font-size: 34px; font-weight: 700; line-height: 1.1; }
+  #rgb { font-size: 21px; font-weight: 600; }
+  .line small { font: 600 13px/1.2 -apple-system, "Segoe UI", Roboto, sans-serif; display: block; }
+  .line button { flex: none; min-height: 44px; min-width: 84px; background: var(--ink); color: #fff; border-color: var(--ink); }
+  .bar { display: grid; grid-template-columns: 18px 1fr 38px; align-items: center; gap: 8px; font-weight: 700; margin-top: 5px; }
+  .bar div { height: 12px; border-radius: 6px; background: #6c6c6c; overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 6px; }
+  .bar b { text-align: right; }
+  #labline { margin: 8px 0 0; font-size: 15px; }
+  #twins { margin-top: 8px; padding: 8px; }
+  #twins div { height: 52px; border-radius: 6px; }
+  #chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+  #chips button { padding: 6px; background: var(--booth); color: var(--ink); border: 0; font-size: 14px; line-height: 1.25; }
+  #chips i { display: block; height: 44px; border-radius: 6px; margin-bottom: 5px; }
+
+  .step { background: var(--panel); border-radius: 10px; padding: 12px; margin-top: 10px; }
+  .step .state { margin-top: 4px; }
+  .step p { color: var(--soft); }
+  .step button { background: #3d3d3d; }
+  .step button.main { background: var(--text); }
+  .step button:disabled { background: #3d3d3d; color: var(--text); border-color: var(--line); }
+  .item { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid #444; }
+  .item i { width: 46px; height: 46px; border-radius: 6px; flex: none; box-shadow: 0 0 0 3px var(--booth); margin: 3px; }
+  .item div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .item small { color: var(--soft); display: block; }
+  .item button { flex: none; min-width: 44px; min-height: 44px; padding: 6px 10px; }
+  #patches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px; }
+  #patches i { aspect-ratio: 1; border-radius: 4px; }
+  details { margin-top: 14px; color: var(--soft); }
+  summary { font-weight: 600; color: var(--text); padding: 10px 0; }
+  ol { padding-left: 22px; margin: 4px 0; }
+  li { margin: 5px 0; }
+  #about { color: #a3a3a3; font-size: 13px; margin-top: 18px; }
+
+  @media (max-width: 360px) { h1 { font-size: 15px; } .tabs button { padding: 6px 8px; font-size: 14px; } }
+  /* A phone held flat may turn the page sideways: picture on the left, everything else on the right */
+  @media (orientation: landscape) and (max-height: 500px) {
+    body { max-width: 900px; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 14px; align-content: start; padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
+    body > * { grid-column: 2; min-width: 0; }
+    body > header { grid-column: 1 / -1; padding: 4px 0; }
+    body > .view { grid-column: 1; grid-row: 2 / span 12; }
+    #stage.idle { width: 300px; }
+  }
 </style>
 </head>
 <body>
-<h1>Shade Cam</h1>
-<div id="wrap"><div id="stage" class="idle">
-  <video id="video" playsinline muted autoplay></video>
-  <div class="box" data-box="white"><span>WHITE PAPER</span></div>
-  <div class="box" data-box="left"><span>APPROVED</span></div>
-  <div class="box" data-box="right"><span>SAMPLE</span></div>
-</div></div>
-<p id="headline" role="status">Ready</p>
-<div class="row"><button id="start" class="main">Start camera</button></div>
-<div class="row">
-  <button id="measure" class="main" hidden>MEASURE</button>
-  <button id="swap" hidden disabled>SWAP CHECK</button>
+<header>
+  <h1>Shade Cam</h1>
+  <div class="tabs">
+    <button id="tabcolour" aria-pressed="true">Read colour</button>
+    <button id="tabcompare" aria-pressed="false">Compare two</button>
+  </div>
+</header>
+
+<div class="view" data-in="colour compare white chart">
+  <div id="wrap"><div id="stage" class="idle">
+    <video id="video" playsinline muted autoplay></video>
+    <div id="guide"></div>
+    <svg id="card" viewBox="0 0 360 250" role="img" aria-label="A white A4 sheet with a 9 by 9 centimetre square hole, lying on the fabric">
+      <defs><pattern id="weave" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="8" height="8" fill="#9a4b46"/><path d="M0 2h4M4 6h4" stroke="#b1635c" stroke-width="2"/><path d="M2 4v4M6 0v4" stroke="#7f3b37" stroke-width="2"/></pattern></defs>
+      <rect x="10" y="8" width="340" height="234" rx="8" fill="url(#weave)"/>
+      <path fill-rule="evenodd" d="M106 20h148v210h-148zM148 93h64v64h-64z" fill="#f2f2f2"/>
+      <path d="M148 93h64v64h-64z" fill="none" stroke="#555" stroke-width="1.5"/>
+      <path d="M148 82h64M148 77v10M212 77v10M137 93v64M132 93h10M132 157h10" stroke="#222" stroke-width="1.5"/>
+      <g fill="#222" font-size="13" font-weight="600" font-family="-apple-system, Segoe UI, Roboto, sans-serif">
+        <text x="180" y="73" text-anchor="middle">9 cm</text>
+        <text transform="translate(130 125) rotate(-90)" text-anchor="middle">9 cm</text>
+        <text x="180" y="186" text-anchor="middle">White A4 paper</text>
+      </g>
+      <text x="180" y="130" text-anchor="middle" fill="#fff" font-size="13" font-weight="600" font-family="-apple-system, Segoe UI, Roboto, sans-serif">Fabric</text>
+    </svg>
+  </div></div>
 </div>
-<p id="detail">Press Start camera and allow the camera.</p>
-<div class="row">
-  <button id="torch" hidden>Torch: OFF</button>
-  <button id="save" hidden>Save results</button>
+
+<div id="meter" class="booth" data-in="colour" data-camera>
+  <div id="meterswatch" class="empty"></div>
+  <div><div id="meterhex" class="code">#------</div><div id="meterrgb" class="num">RGB -, -, -</div></div>
 </div>
-<details>
-  <summary>How to use</summary>
+
+<div id="twins" class="booth pair" hidden>
+  <figure><div></div><figcaption></figcaption></figure>
+  <figure><div></div><figcaption></figcaption></figure>
+</div>
+
+<div data-in="colour compare white chart">
+  <p id="headline" role="status">Cut a window in white paper</p>
+  <p id="detail">Cut a 9 × 9 cm square hole in the middle of a plain white A4 sheet and lay it on the fabric. Then start the camera.</p>
+</div>
+
+<div class="row" data-in="colour compare" data-nocamera><button id="start" class="main">Start camera</button></div>
+<div class="row" data-in="colour" data-camera><button id="read" class="main">READ COLOUR</button></div>
+<div class="row" data-in="compare" data-camera>
+  <button id="measure" class="main">MEASURE</button>
+  <button id="swap" disabled>SWAP CHECK</button>
+</div>
+<div class="row" data-in="white chart">
+  <button id="take" class="main">Save white</button>
+  <button id="cancel">Cancel</button>
+</div>
+<div class="row" data-in="colour compare">
+  <button id="gocal" data-camera>Calibrate</button>
+  <button id="torch" data-camera data-torch>Torch: OFF</button>
+  <button id="photo" data-only="colour">Open photo</button>
+  <button id="results" data-only="compare">Save results</button>
+</div>
+<p class="state" data-in="colour" data-camera><span class="dot" id="caldot"></span><span id="caltext"></span></p>
+<input id="file" type="file" accept="image/*" hidden>
+
+<section data-in="result">
+  <div class="booth">
+    <div class="pair" id="pair">
+      <figure><div id="swatch"></div><figcaption id="swatchcap">Colour code</figcaption></figure>
+      <figure><div id="shot"><canvas id="picture"></canvas><i id="mark" hidden></i></div><figcaption id="shotcap">Tap to read one spot</figcaption></figure>
+    </div>
+    <div class="line"><div><small>HEX</small><span id="hex" class="code"></span></div><button id="copyhex">Copy</button></div>
+    <div class="line"><div><small>RGB</small><span id="rgb" class="num code"></span></div><button id="copyrgb">Copy</button></div>
+    <div id="bars"></div>
+    <p id="labline" class="num"></p>
+  </div>
+  <p class="state"><span class="dot" id="qualitydot"></span><span id="quality"></span></p>
+  <div class="row" id="spotrow" hidden><button id="whole">Whole area</button></div>
+  <div class="row" id="whiterow" hidden><button id="photowhite">Set white from the photo</button></div>
+  <div id="palettebox"><h2 id="palettehead">Colours in this fabric</h2><div id="chips"></div></div>
+  <div class="row"><input id="name" aria-label="Name or roll number" placeholder="Name or roll number" maxlength="60" autocomplete="off"><button id="save" style="flex:none">Save</button></div>
+  <div class="row"><button id="again" class="main">READ ANOTHER</button></div>
+  <details id="teachbox">
+    <summary>Know the exact colour? Teach the app</summary>
+    <p>Use a fabric or shade card whose code you have from a lab report or the maker. It corrects this colour and shades close to it.</p>
+    <div class="row"><select id="kind" aria-label="Kind of code" style="flex:0 0 106px"><option value="lab">L a b</option><option value="hex">HEX</option><option value="rgb">RGB</option></select>
+      <input id="typed" aria-label="The exact colour" placeholder="41.2  38.0  19.5" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+    <div class="row"><div id="typedswatch" class="empty" style="width:48px;height:48px;border-radius:6px;flex:none"></div><button id="teach" disabled>Teach this colour</button></div>
+    <p id="teachnote" role="status"></p>
+  </details>
+</section>
+
+<section data-in="calibrate">
+  <h2>Calibrate the camera</h2>
+  <div class="step">
+    <h3>1. White paper</h3>
+    <p class="state"><span class="dot" id="whitedot"></span><span id="whitetext"></span></p>
+    <p>Corrects for your lens and your light. Do it each time you start, and again when the light changes. Use a plain sheet without a hole.</p>
+    <div class="row"><button id="gowhite" class="main">Calibrate white</button></div>
+  </div>
+  <div class="step">
+    <h3>2. Colour chart, for the best accuracy</h3>
+    <p class="state"><span class="dot" id="chartdot"></span><span id="charttext"></span></p>
+    <p>Corrects how your phone changes colours. It needs a 24-colour chart: ColorChecker Classic Mini or Classic. Read it once for each kind of light.</p>
+    <div class="row"><button id="gochart">Read the chart</button><button id="dropchart" hidden>Remove</button></div>
+  </div>
+  <div class="step" id="taughtstep">
+    <h3>3. Taught colours</h3>
+    <p id="taughtnote"></p>
+    <div id="taughtlist"></div>
+  </div>
+  <div class="step" id="lensstep">
+    <h3><label for="lens">Camera</label></h3>
+    <p>On an iPhone keep "Back Camera". Dual, Triple and Ultra Wide can change the lens, and the colour, by themselves.</p>
+    <select id="lens"></select>
+  </div>
+  <div class="row"><button id="calback">Back to reading</button></div>
+</section>
+
+<section data-in="chartcheck">
+  <h2 id="chartverdict"></h2>
+  <p id="chartnumbers"></p>
+  <div class="booth"><div id="patches"></div></div>
+  <p>Top left of each square: the chart's real colour. Bottom right: what the app now reads. They should look almost the same.</p>
+  <div class="row"><button id="keepchart" class="main">Use this calibration</button><button id="retrychart">Try again</button></div>
+</section>
+
+<section id="savedbox" data-in="colour result" hidden>
+  <details id="saveddetails">
+    <summary id="savedhead"></summary>
+    <div id="savedlist"></div>
+    <p>Kept only in this browser. Download the list to keep it safe.</p>
+    <div class="row"><button id="export">Download list (.csv)</button></div>
+  </details>
+</section>
+
+<details data-in="colour result calibrate">
+  <summary>How to get the best reading</summary>
+  <ol>
+    <li>Fold the fabric to 4 layers and lay it flat. Put the white paper on top so the fabric shows through the hole. A small piece can also lie on a white sheet.</li>
+    <li>Use daylight from a window at the side (no direct sun), or a cool-white lamp at the side. The phone must not throw a shadow.</li>
+    <li>Hold the phone flat, about 20 cm above. Fabric fills the inner box, white paper reaches the dashed line.</li>
+    <li>Wait for the green boxes, press READ COLOUR and hold still.</li>
+    <li>Always use the same paper, light and height.</li>
+  </ol>
+  <p>A phone is a good guide, not a lab instrument. Trust the code more than the screen: True Tone and Night Shift change how colours look on the phone.</p>
+  <p>Pictures and codes stay on this phone. Nothing is uploaded.</p>
+</details>
+<details data-in="compare">
+  <summary>How to compare two fabrics</summary>
   <ol>
     <li>Lay the approved fabric and the sample side by side on a large white sheet, each folded to 4 layers.</li>
     <li>Use even daylight or a light box. No direct sun, no shadows.</li>
@@ -61,178 +273,8 @@
   </ol>
   <p>This is a rough guide. Below about dE 1.5 a phone camera cannot tell.</p>
 </details>
-<p id="about">Version 1.1</p>
-<script src="shade-math.js"></script>
-<script>
-(function () {
-  'use strict';
-  // Boxes as fractions of the camera picture: left, top, right, bottom
-  var BOXES = { white: [0.30, 0.06, 0.70, 0.24], left: [0.08, 0.36, 0.46, 0.86], right: [0.54, 0.36, 0.92, 0.86] };
-  var FRAMES = 8, KEY = 'shadecam-results';
-  var $ = function (id) { return document.getElementById(id); };
-  var video = $('video'), canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
-  var track = null, caps = {}, busy = false, torch = false, lastDeltaE = null, exposure = 0;
-
-  Object.keys(BOXES).forEach(function (k) {
-    var b = BOXES[k], el = document.querySelector('[data-box="' + k + '"]');
-    el.style.left = b[0] * 100 + '%'; el.style.top = b[1] * 100 + '%';
-    el.style.width = (b[2] - b[0]) * 100 + '%'; el.style.height = (b[3] - b[1]) * 100 + '%';
-  });
-
-  // Gives the picture the camera's own shape, as large as fits, so it is never stretched.
-  // The boxes are fractions of this same area, so they stay on the pixels that get measured.
-  function fitStage() {
-    var vw = video.videoWidth, vh = video.videoHeight, stage = $('stage');
-    if (!vw || !vh) return;
-    var k = Math.min($('wrap').clientWidth / vw, Math.max(240, window.innerHeight * 0.6) / vh);
-    stage.classList.remove('idle');
-    stage.style.width = Math.round(vw * k) + 'px';
-    stage.style.height = Math.round(vh * k) + 'px';
-    $('about').textContent = 'Version 1.1 \u00b7 camera ' + vw + ' \u00d7 ' + vh;
-  }
-  var lastWidth = window.innerWidth;
-  video.addEventListener('loadedmetadata', fitStage);
-  video.addEventListener('resize', fitStage);  // the phone was turned, or the camera changed size
-  window.addEventListener('orientationchange', function () { setTimeout(fitStage, 300); });
-  window.addEventListener('resize', function () {
-    if (window.innerWidth === lastWidth) return;  // height-only changes are the browser's toolbars
-    lastWidth = window.innerWidth;
-    fitStage();
-  });
-
-  function show(head, body) { $('headline').textContent = head; $('detail').textContent = body; }
-  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-
-  // Camera settings are best effort: iPhone Safari offers almost none of them.
-  function setCamera(settings) {
-    if (!track || !track.applyConstraints) return Promise.resolve(false);
-    return track.applyConstraints({ advanced: [settings] }).then(function () { return true; }, function () { return false; });
-  }
-  function can(name, value) { var c = caps[name]; return Array.isArray(c) ? c.indexOf(value) >= 0 : !!c; }
-
-  async function start() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      show('Camera not available', 'Open this page in Safari or Chrome, on an address that starts with https.');
-      return;
-    }
-    try {
-      var stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } } });
-      video.srcObject = stream;
-      await video.play();
-      track = stream.getVideoTracks()[0];
-      caps = track.getCapabilities ? track.getCapabilities() : {};
-      fitStage();
-      $('start').hidden = true; $('measure').hidden = false; $('swap').hidden = false; $('save').hidden = false;
-      $('torch').hidden = !caps.torch;
-      show('Camera ready', 'White sheet in the top box, approved fabric left, sample right. Then press MEASURE.');
-    } catch (e) {
-      show('Camera not allowed', e && e.name === 'NotAllowedError'
-        ? 'Allow the camera for this page in the browser settings, then reload.'
-        : 'The camera could not start (' + (e && e.name || 'error') + '). Close other apps using the camera and reload.');
-    }
-  }
-
-  // One camera frame -> patch for each box (middle 60 % of the box)
-  function grab() {
-    var w = 360, h = Math.round(w * video.videoHeight / video.videoWidth) || 480;
-    canvas.width = w; canvas.height = h;
-    ctx.drawImage(video, 0, 0, w, h);
-    var out = {};
-    Object.keys(BOXES).forEach(function (k) {
-      var b = BOXES[k], mx = (b[2] - b[0]) * 0.2, my = (b[3] - b[1]) * 0.2;
-      var x = Math.round((b[0] + mx) * w), y = Math.round((b[1] + my) * h);
-      var bw = Math.max(1, Math.round((b[2] - b[0] - 2 * mx) * w)), bh = Math.max(1, Math.round((b[3] - b[1] - 2 * my) * h));
-      out[k] = ShadeMath.patch(ctx.getImageData(x, y, bw, bh).data);
-    });
-    return out;
-  }
-
-  // Where the phone allows it: darken until the white paper is not washed out, then lock.
-  async function prepareLight() {
-    var locked = false;
-    if (can('exposureMode', 'continuous')) await setCamera({ exposureMode: 'continuous' });
-    if (can('whiteBalanceMode', 'continuous')) await setCamera({ whiteBalanceMode: 'continuous' });
-    var ec = caps.exposureCompensation;
-    if (ec && typeof ec.min === 'number') {
-      exposure = 0;
-      await setCamera({ exposureCompensation: 0 });
-      await wait(500);
-      for (var i = 0; i < 12; i++) {
-        var next = ShadeMath.nextExposure(grab().white, exposure, ec.min, ec.step);
-        if (next === exposure) break;
-        exposure = next;
-        await setCamera({ exposureCompensation: exposure });
-        await wait(600);
-      }
-    }
-    if (can('exposureMode', 'manual')) locked = await setCamera({ exposureMode: 'manual' });
-    if (can('whiteBalanceMode', 'manual')) await setCamera({ whiteBalanceMode: 'manual' });
-    if (locked) await wait(700);
-    return locked;
-  }
-
-  async function measure(swapped) {
-    if (busy || !track) return;
-    busy = true; $('measure').disabled = true; $('swap').disabled = true;
-    show('Measuring...', 'Hold the phone still.');
-    try {
-      if (!swapped) await prepareLight();  // the swap check keeps the same camera settings
-      var frames = [];
-      for (var i = 0; i < FRAMES; i++) {
-        var g = grab();
-        frames.push({ white: g.white, standard: swapped ? g.right : g.left, sample: swapped ? g.left : g.right });
-        await wait(120);
-      }
-      var r = ShadeMath.compare(frames);
-      if (r.problem) { show('Cannot measure', r.problem); return; }
-      var f = function (v) { return v.toFixed(1); }, note;
-      if (swapped && lastDeltaE !== null) {
-        note = ShadeMath.swapAgrees(lastDeltaE, r.deltaE)
-          ? 'Swap check OK: ' + f(lastDeltaE) + ' and ' + f(r.deltaE) + ' agree.'
-          : 'UNEVEN LIGHT: ' + f(lastDeltaE) + ' before, ' + f(r.deltaE) + ' after the swap. Do not trust this result. Move to even light and start again.';
-        lastDeltaE = null;
-      } else {
-        lastDeltaE = r.deltaE;
-        note = 'Now swap the two fabrics and press SWAP CHECK.';
-      }
-      show('dE ' + f(r.deltaE) + '  ' + r.verdict, 'Sample is: ' + r.direction +
-        '\nApproved L ' + f(r.standard.L) + ' a ' + f(r.standard.a) + ' b ' + f(r.standard.b) +
-        '\nSample L ' + f(r.sample.L) + ' a ' + f(r.sample.a) + ' b ' + f(r.sample.b) + '\n' + note);
-      record([new Date().toLocaleString('sv'), swapped ? 'swap check' : 'measure', r.deltaE.toFixed(2), r.verdict, r.direction.replace(/, /g, ' '),
-        f(r.standard.L), f(r.standard.a), f(r.standard.b), f(r.sample.L), f(r.sample.a), f(r.sample.b)].join(','));
-    } catch (e) {
-      show('Error', 'Something went wrong (' + (e && e.message || e) + '). Reload the page.');
-    } finally {
-      busy = false; $('measure').disabled = false; $('swap').disabled = lastDeltaE === null;
-    }
-  }
-
-  function record(line) {
-    try { localStorage.setItem(KEY, (localStorage.getItem(KEY) || '') + line + '\n'); } catch (e) { /* private mode: nothing is kept */ }
-  }
-
-  function save() {
-    var rows = '';
-    try { rows = localStorage.getItem(KEY) || ''; } catch (e) { rows = ''; }
-    if (!rows) { show('Nothing to save', 'Measure at least once first.'); return; }
-    var csv = 'time,type,dE2000,verdict,sample is,std L,std a,std b,sample L,sample a,sample b\n' + rows;
-    var a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-    a.download = 'shade-cam-results.csv';
-    document.body.appendChild(a); a.click(); a.remove();
-  }
-
-  $('start').onclick = start;
-  $('measure').onclick = function () { measure(false); };
-  $('swap').onclick = function () { measure(true); };
-  $('save').onclick = save;
-  $('torch').onclick = async function () {
-    torch = !torch;
-    if (!(await setCamera({ torch: torch }))) torch = false;
-    $('torch').textContent = torch ? 'Torch: ON' : 'Torch: OFF';
-    lastDeltaE = null; $('swap').disabled = true;
-  };
-})();
-</script>
+<p id="about">Version 2.0</p>
+<script src="shade-math.js?v=2.0"></script>
+<script src="app.js?v=2.0"></script>
 </body>
 </html>
