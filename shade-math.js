@@ -92,10 +92,13 @@
     return { standard: std, sample: smp, deltaE: de, direction: direction(std, smp), verdict: verdict(de) };
   }
 
-  // Exposure value to use next; steps darker while the white paper is washed out.
+  // Exposure value to use next; steps darker while the white paper is washed out or close to it.
+  // White fabric and the white ground of a print can be brighter than the paper, so there must be room above it.
   function nextExposure(white, current, minimum, step) {
-    var m = white.mean, tooBright = white.clipped > 0.005 || Math.max(m[0], m[1], m[2]) > 0.80;
-    return tooBright ? Math.max(minimum, current - Math.max(step || 0, 0.33)) : current;
+    var top = Math.max(white.mean[0], white.mean[1], white.mean[2]), lost = white.clipped > 0.005;
+    if (!lost && top <= 0.70) return current;
+    // washed out: a full step, because the real brightness is not known; otherwise only as much as needed
+    return Math.max(minimum, current - Math.max(step || 0, lost ? 0.33 : Math.min(0.33, Math.log(top / 0.66) / Math.LN2)));
   }
 
   function swapAgrees(first, second) {
@@ -293,25 +296,48 @@
     return out;
   }
 
+  // Does white paper reach into the area that is measured? Looks from all four sides where the fabric begins.
+  // A print may have a white ground or white stripes itself, so one white side is not enough: the hole in the paper
+  // is square, and the other sides show how large it is. n = cells across the view, m = cells before the measured area.
+  function paperInside(view, n, m) {
+    function white(i) { return Math.min(view[3 * i], view[3 * i + 1], view[3 * i + 2]) > 0.9; }
+    var from = [0, 1, 2, 3].map(function (side) {
+      var deep = [];
+      for (var row = Math.round(n * 0.3); row < n * 0.7; row++) {
+        var d = 0;
+        while (d < n && white(side === 0 ? row * n + d : side === 1 ? row * n + n - 1 - d : side === 2 ? d * n + row : (n - 1 - d) * n + row)) d++;
+        deep.push(d);
+      }
+      return deep.sort(function (p, q) { return p - q; })[Math.floor(deep.length / 10)];
+    });
+    if (Math.max.apply(null, from) > n / 2) return false;       // nearly all white itself: white paper does no harm
+    if (Math.min.apply(null, from) >= m) return true;           // too far away
+    var size = Math.max(n - from[0] - from[1], n - from[2] - from[3]);
+    return [[from[0], from[1]], [from[2], from[3]]].some(function (q) {
+      var near = Math.min(q[0], q[1]), far = Math.max(q[0], q[1]);
+      if (far < m) return false;
+      if (near <= 1) return true;                               // the fabric goes on beyond the other side: moved sideways
+      return n - size - near >= m || n - near - far >= size - 4;
+    });
+  }
+
   // One picture of fabric in the middle with white paper all around it.
   // ratio = fabric light divided by paper light, so it does not depend on the exposure.
   function readWindow(im, white) {
     var edge = GUIDE.ringIn + GUIDE.ringOut / 24;
     var light = paperLight(gridCells(im, GUIDE.ringOut, 24, function (u, v) { return Math.max(Math.abs(u), Math.abs(v)) > edge; }), white);
     if (light.problem) return { problem: light.problem, light: light };
-    var n = 48, grid = new Float32Array(n * n * 3), sum = [0, 0, 0], inner = [0, 0, 0], rim = 0, rimWhite = 0, clipped = 0, k = 0;
-    gridCells(im, GUIDE.sample, n, function () { return true; }).forEach(function (q, i) {
-      var r = q.rgb.map(function (v, c) { return v / light.at(c, q.u, q.v); });
-      grid[k++] = r[0]; grid[k++] = r[1]; grid[k++] = r[2];
-      sum[0] += r[0]; sum[1] += r[1]; sum[2] += r[2]; clipped += q.clip;
-      var x = i % n, y = Math.floor(i / n);
-      if (x < 3 || y < 3 || x >= n - 3 || y >= n - 3) { rim++; if (Math.min(r[0], r[1], r[2]) > 0.9) rimWhite++; }
-      else { inner[0] += r[0]; inner[1] += r[1]; inner[2] += r[2]; }
+    // the measured area is 48 cells wide, with 16 more on every side to see where the fabric ends
+    var n = 48, more = 16, all = n + 2 * more, view = new Float32Array(all * all * 3), grid = new Float32Array(n * n * 3), sum = [0, 0, 0], clipped = 0, k = 0, g = 0;
+    gridCells(im, GUIDE.sample * all / n, all, function () { return true; }).forEach(function (q, i) {
+      var x = i % all - more, y = Math.floor(i / all) - more, inside = x >= 0 && y >= 0 && x < n && y < n;
+      for (var c = 0; c < 3; c++) { var v = view[k++] = q.rgb[c] / light.at(c, q.u, q.v); if (inside) { grid[g++] = v; sum[c] += v; } }
+      if (inside) clipped += q.clip;
     });
     var ratio = sum.map(function (v) { return v / (n * n); });
     // vivid orange or red can beat the paper in one colour, but not in overall brightness
     if (clipped / (n * n) > 0.01 || 0.2126 * ratio[0] + 0.7152 * ratio[1] + 0.0722 * ratio[2] > 1.15) return { problem: 'glare', light: light };
-    if (rimWhite / rim > 0.2 && Math.min(inner[0], inner[1], inner[2]) / (n * n - rim) < 0.72) return { problem: 'small', light: light };
+    if (paperInside(view, all, more)) return { problem: 'small', light: light };
     var same = Math.max(Math.abs(ratio[0] - 1), Math.abs(ratio[1] - 1), Math.abs(ratio[2] - 1)) < 0.05;
     return { ratio: ratio, grid: grid, n: n, light: light, warning: light.changed ? 'changed' : same ? 'same' : light.slope > 0.2 ? 'slope' : '' };
   }
@@ -417,12 +443,12 @@
     return { L: lab.L + L * s, a: lab.a + a * s, b: lab.b + b * s, used: total > 0.3 };
   }
 
-  function colourOf(ratio, p, taught) {
-    var lab = profileLab(p, ratio), fixed = teachShift(lab, taught, p);
-    var out = describe(fixed.used ? labToLinear(fixed) : applyProfile(p, ratio));
+  function corrected(lin, p, taught) {
+    var fixed = teachShift(linearToLab(lin[0], lin[1], lin[2]), taught, p), out = describe(fixed.used ? labToLinear(fixed) : lin);
     out.taught = fixed.used;
     return out;
   }
+  function colourOf(ratio, p, taught) { return corrected(applyProfile(p, ratio), p, taught); }
 
   // ---------- 24-colour chart ----------
   // Published L*a*b* (D50) of the ColorChecker Classic made after November 2014, row by row.
@@ -539,125 +565,200 @@
     return { p: p, before: use.before, after: after, level: light.level, size: P, points: use.points };
   }
 
-  // ---------- main colours of a patterned fabric ----------
-  // cells = linear RGB, three numbers each, in rows of "across". Returns the colours from largest to smallest share.
-  function palette(cells, across) {
-    var n = cells.length / 3, labs = [], i, k;
-    for (i = 0; i < n; i++) labs.push(linearToLab(cells[3 * i], cells[3 * i + 1], cells[3 * i + 2]));
-    function far(a, b) { var x = a.L - b.L, y = a.a - b.a, z = a.b - b.b; return x * x + y * y + z * z; }
-    function mean(list) { var s = { L: 0, a: 0, b: 0 }; list.forEach(function (q) { s.L += q.L; s.a += q.a; s.b += q.b; }); return { L: s.L / list.length, a: s.a / list.length, b: s.b / list.length }; }
-    var seeds = [mean(labs)], gap = labs.map(function (q) { return far(q, seeds[0]); });
-    while (seeds.length < 9) {
-      // the 98th percentile, not the farthest cell, so that single noisy cells do not become colours
-      var cut = gap.slice().sort(function (a, b) { return a - b; })[Math.floor(n * 0.98)], pick = gap.findIndex(function (d) { return d >= cut; });
-      if (cut < 16) break;
-      var s = labs[pick]; seeds.push(s);
-      gap = gap.map(function (d, j) { return Math.min(d, far(labs[j], s)); });
-    }
-    var group = [];
-    for (var pass = 0; pass < 15; pass++) {
-      group = seeds.map(function () { return []; });
-      for (i = 0; i < n; i++) { var near = 0, dist = Infinity; for (k = 0; k < seeds.length; k++) { var d = far(labs[i], seeds[k]); if (d < dist) { dist = d; near = k; } } group[near].push(i); }
-      group = group.filter(function (g) { return g.length; });
-      seeds = group.map(function (g) { return mean(g.map(function (j) { return labs[j]; })); });
-    }
-    function merge(limit, small) {
-      for (;;) {
-        var a = -1, b = -1, low = limit;
-        for (i = 0; i < seeds.length; i++) for (k = i + 1; k < seeds.length; k++) {
-          if (small && Math.min(group[i].length, group[k].length) >= small) continue;
-          var d = deltaE2000(seeds[i], seeds[k]); if (d < low) { low = d; a = i; b = k; }
-        }
-        if (a < 0) return;
-        group[a] = group[a].concat(group[b]); group.splice(b, 1); seeds.splice(b, 1);
-        seeds[a] = mean(group[a].map(function (j) { return labs[j]; }));
-      }
-    }
-    function light(g) {
-      var sum = [0, 0, 0];
-      g.forEach(function (j) { for (var c = 0; c < 3; c++) sum[c] += cells[3 * j + c]; });
-      return sum.map(function (v) { return v / g.length; });
-    }
-    merge(9);
-    // Where two colours meet, the camera sees a thin line of their mix. That is not a colour of the fabric.
-    var means = group.map(light), owner = new Int16Array(n);
-    group.forEach(function (g, j) { g.forEach(function (q) { owner[q] = j; }); });
-    var keep = group.filter(function (g, j) {
-      var same = 0;
-      g.forEach(function (q) {
-        var x = q % across;
-        if (x > 0 && owner[q - 1] === j) same++;
-        if (x < across - 1 && owner[q + 1] === j) same++;
-        if (q >= across && owner[q - across] === j) same++;
-        if (q < n - across && owner[q + across] === j) same++;
-      });
-      if (same / g.length > 2.6) return true;
-      return !means.some(function (a, ia) {
-        return means.some(function (b, ib) {
-          if (ia >= ib || ia === j || ib === j || group[ia].length < g.length || group[ib].length < g.length) return false;
-          var top = 0, low = 0;
-          for (var c = 0; c < 3; c++) { top += (means[j][c] - a[c]) * (b[c] - a[c]); low += (b[c] - a[c]) * (b[c] - a[c]); }
-          var t = top / low, mix = a.map(function (v, c) { return v + t * (b[c] - v); });
-          return t > 0.1 && t < 0.9 && deltaE2000(linearToLab(mix[0], mix[1], mix[2]), linearToLab(means[j][0], means[j][1], means[j][2])) < 7;
-        });
-      });
-    });
-    seeds = keep.map(function (g) { return mean(g.map(function (j) { return labs[j]; })); });
-    group = keep;
-    merge(16, n * 0.08);
-    group = group.filter(function (g) { return g.length >= n * 0.04; });
-    var total = group.reduce(function (a, g) { return a + g.length; }, 0);
-    owner.fill(-1);
-    group.forEach(function (g, j) { g.forEach(function (q) { owner[q] = j; }); });
-    return group.map(function (g, j) {
-      // take the colour from inside each area, away from its edges
-      var core = g.filter(function (q) {
-        var x = q % across;
-        return (x === 0 || owner[q - 1] === j) && (x === across - 1 || owner[q + 1] === j) && (q < across || owner[q - across] === j) && (q >= n - across || owner[q + across] === j);
-      });
-      var out = describe(light(core.length >= Math.max(6, g.length * 0.12) ? core : g)); out.share = g.length / total; return out;
-    }).sort(function (a, b) { return b.share - a.share; });
+  // ---------- the colours of a print ----------
+  // Lab bent so that plain distances are close to dE2000; quick enough for every cell of a picture
+  function evenly(q) {
+    var c = Math.hypot(q.a, q.b), k = c > 1e-6 ? Math.log(1 + 0.045 * c) / (0.045 * c) : 1;
+    return [q.L, q.a * k, q.b * k];
   }
 
-  // The fabric window as a corrected picture in linear light. colour = the reading, so the picture matches its swatch.
-  function windowPicture(im, reading, p, colour) {
-    var s = Math.min(im.w, im.h), size = Math.floor(2 * GUIDE.window * s), x0 = Math.round(im.w / 2 - size / 2), y0 = Math.round(im.h / 2 - size / 2);
-    var out = new Float32Array(size * size * 3), plain = applyProfile(p, reading.ratio);
-    var tune = plain.map(function (v, c) { return colour && v > 0.002 && colour.lin[c] > 0 ? Math.min(3, colour.lin[c] / v) : 1; });
+  // Cuts a picture into small cells and marks the "flat" ones: cells that lie inside an area of one colour.
+  // Where two colours meet, the camera only sees their mix, and that is not a colour of the fabric.
+  function study(pic, size) {
+    var z = size || Math.max(2, Math.round(Math.max(pic.w, pic.h) / 260)), w = Math.floor(pic.w / z), h = Math.floor(pic.h / z), n = w * h;
+    var raw = new Float32Array(3 * n), even = new Float32Array(3 * n), step = new Float32Array(n), flat = new Uint8Array(n), x, y, a, b, c, i, j;
+    for (y = 0; y < h * z; y++) for (x = 0; x < w * z; x++) {
+      i = 3 * (Math.floor(y / z) * w + Math.floor(x / z)); j = 3 * (y * pic.w + x);
+      for (c = 0; c < 3; c++) raw[i + c] += pic.lin[j + c] / (z * z);
+    }
+    // softened over 3 x 3 cells, so that single yarns do not count
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+      var sum = [0, 0, 0], m = 0;
+      for (b = Math.max(0, y - 1); b <= Math.min(h - 1, y + 1); b++) for (a = Math.max(0, x - 1); a <= Math.min(w - 1, x + 1); a++) { i = 3 * (b * w + a); sum[0] += raw[i]; sum[1] += raw[i + 1]; sum[2] += raw[i + 2]; m++; }
+      var q = evenly(linearToLab(sum[0] / m, sum[1] / m, sum[2] / m)); i = 3 * (y * w + x);
+      even[i] = q[0]; even[i + 1] = q[1]; even[i + 2] = q[2];
+    }
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+      var most = 0; i = 3 * (y * w + x);
+      for (b = Math.max(0, y - 1); b <= Math.min(h - 1, y + 1); b++) for (a = Math.max(0, x - 1); a <= Math.min(w - 1, x + 1); a++) {
+        j = 3 * (b * w + a); var dl = even[i] - even[j], da = even[i + 1] - even[j + 1], db = even[i + 2] - even[j + 2]; most = Math.max(most, dl * dl + da * da + db * db);
+      }
+      step[y * w + x] = Math.sqrt(most);
+    }
+    // a coarse cloth is never quite flat, so the limit follows its calmest fifth
+    var calm = Array.prototype.slice.call(step).sort(function (p1, p2) { return p1 - p2; })[Math.floor(n / 5)], limit = Math.min(3, Math.max(2, 2.5 * calm));
+    for (i = 0; i < n; i++) flat[i] = step[i] < limit ? 1 : 0;
+    return { w: w, h: h, size: z, raw: raw, even: even, step: step, flat: flat, limit: limit };
+  }
+
+  // The colours of a patterned fabric: only those seen on their own somewhere, so never a mix of two.
+  // s = study() of the picture. owner tells for every cell which colour it belongs to.
+  function findColours(s) {
+    var w = s.w, h = s.h, n = w * h, even = s.even, raw = s.raw, i, k;
+    var cells = [], inside = [];
+    for (i = 0; i < n; i++) { cells.push(i); if (s.flat[i]) inside.push(i); }
+    var out = { colours: [], owner: null, flat: inside.length / n, blend: false };   // blend: some colours run into each other
+    if (out.flat < 0.1) return out;       // too fine: nowhere is one colour seen on its own
+    function apart(c, p) { var d0 = even[3 * c] - p[0], d1 = even[3 * c + 1] - p[1], d2 = even[3 * c + 2] - p[2]; return Math.sqrt(d0 * d0 + d1 * d1 + d2 * d2); }
+    function distance(p, q) { var x = p[0] - q[0], y = p[1] - q[1], z = p[2] - q[2]; return Math.sqrt(x * x + y * y + z * z); }   // Math.hypot is slow
+    function beside(c, see) { var cx = c % w; if (cx > 0) see(c - 1); if (cx < w - 1) see(c + 1); if (c >= w) see(c - w); if (c < n - w) see(c + w); }
+
+    // 1. Heaps of flat cells with about the same colour, counted in small boxes
+    var Z = 1.25, N = 76, boxes = new Map(), used = [];
+    inside.forEach(function (c) {
+      var e0 = even[3 * c], e1 = even[3 * c + 1], e2 = even[3 * c + 2], id = (Math.round(e0 / Z) * 1000 + Math.round(e1 / Z) + N) * 1000 + Math.round(e2 / Z) + N, q = boxes.get(id);
+      if (!q) { q = { id: id, n: 0, s: [0, 0, 0] }; boxes.set(id, q); used.push(q); }
+      q.n++; q.s[0] += e0; q.s[1] += e1; q.s[2] += e2;
+    });
+    used.forEach(function (q) {
+      q.at = q.s.map(function (v) { return v / q.n; }); q.heap = 0;
+      for (var i0 = -1; i0 <= 1; i0++) for (var i1 = -1; i1 <= 1; i1++) for (var i2 = -1; i2 <= 1; i2++) { var o = boxes.get(q.id + (i0 * 1000 + i1) * 1000 + i2); if (o) q.heap += o.n; }
+    });
+    // how full the space between two heaps is: 0 = nothing between them, 1 = one long heap
+    function between(m, p) {
+      var ax = [p[0] - m[0], p[1] - m[1], p[2] - m[2]], d2 = ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2], line = new Float32Array(14), soft = [];
+      used.forEach(function (q) {
+        var v0 = q.at[0] - m[0], v1 = q.at[1] - m[1], v2 = q.at[2] - m[2], t = (v0 * ax[0] + v1 * ax[1] + v2 * ax[2]) / d2;
+        if (t > -0.25 && t < 1.25 && v0 * v0 + v1 * v1 + v2 * v2 - t * t * d2 < 9) line[1 + Math.floor((t + 0.25) * 8)] += q.n;
+      });
+      for (var q = 1; q < 13; q++) soft.push(line[q - 1] + 2 * line[q] + line[q + 1]);
+      return Math.min.apply(null, soft.slice(4, 8)) / Math.max(1, Math.min(Math.max.apply(null, soft.slice(0, 4)), Math.max.apply(null, soft.slice(8, 12))));
+    }
+    var mids = [], done = [];
+    used.sort(function (p, q) { return q.heap - p.heap; }).forEach(function (pk) {
+      var at = pk.at;
+      if (pk.heap < 5 || mids.length > 23 || mids.some(function (m) { return distance(m, at) < 5; }) || done.some(function (m) { return distance(m, at) < 3; })) return;
+      for (var t = 0; t < 4; t++) {
+        var sum = [0, 0, 0], m = 0;
+        used.forEach(function (q) { if (distance(q.at, at) < 3) { sum[0] += q.s[0]; sum[1] += q.s[1]; sum[2] += q.s[2]; m += q.n; } });
+        if (m) at = [sum[0] / m, sum[1] / m, sum[2] / m];
+      }
+      if (mids.some(function (m) { var d = distance(m, at); return d < 5 || d < 16 && between(m, at) > 0.6; })) done.push(at); else mids.push(at);
+    });
+
+    // 2. Each flat cell joins the nearest heap. Then the areas grow over the edges between them.
+    var label = new Int16Array(n).fill(-1), owner, open;
+    function nearest(c, limit) { var best = -1, low = limit; for (k = 0; k < mids.length; k++) { var d = apart(c, mids[k]); if (d < low) { low = d; best = k; } } return best; }
+    var stray = 0;
+    inside.forEach(function (c) { label[c] = nearest(c, 9); if (label[c] < 0) stray++; });
+    if (stray > 0.08 * inside.length) out.blend = true;
+    // An edge is where the light of both sides is half and half. Brightness for the eye would move it into the darker side.
+    var glow = mids.map(function () { return [0, 0, 0, 0]; });
+    inside.forEach(function (c) { var g = glow[label[c]]; if (g) { g[3]++; for (var j = 0; j < 3; j++) g[j] += raw[3 * c + j]; } });
+    function off(c, l) { var g = glow[l], x = raw[3 * c] - g[0] / g[3], y = raw[3 * c + 1] - g[1] / g[3], z = raw[3 * c + 2] - g[2] / g[3]; return x * x + y * y + z * z; }
+    owner = label.slice(); open = cells.filter(function (c) { return owner[c] < 0; });
+    while (open.length) {
+      var rest = [], set = [];
+      open.forEach(function (c) { var best = -1, low = Infinity; beside(c, function (o) { if (owner[o] >= 0) { var d = off(c, owner[o]); if (d < low) { low = d; best = owner[o]; } } }); if (best < 0) rest.push(c); else set.push([c, best]); });
+      if (!set.length) break;
+      set.forEach(function (q) { owner[q[0]] = q[1]; });
+      open = rest;
+    }
+
+    // 3. Two heaps that run into each other without an edge are one colour with light and shade on it
+    var same = mids.map(function (m, l) { return l; }), edge = {}, touch = {};
+    function root(l) { while (same[l] !== l) l = same[l]; return l; }
+    cells.forEach(function (c) { beside(c, function (o) { if (o > c && owner[c] >= 0 && owner[o] >= 0 && owner[c] !== owner[o]) { var id = Math.min(owner[c], owner[o]) * 1000 + Math.max(owner[c], owner[o]); edge[id] = (edge[id] || 0) + 1; if (label[c] >= 0 && label[o] >= 0) touch[id] = (touch[id] || 0) + 1; } }); });
+    Object.keys(touch).forEach(function (id) {
+      var p = Math.floor(id / 1000), q = id % 1000;
+      if (touch[id] < 0.5 * edge[id]) return;
+      if (distance(mids[p], mids[q]) < 13) same[Math.max(root(p), root(q))] = Math.min(root(p), root(q)); else if (touch[id] > 20) out.blend = true;
+    });
+    cells.forEach(function (c) { if (owner[c] >= 0) owner[c] = root(owner[c]); if (label[c] >= 0) label[c] = root(label[c]); });
+
+    // 4. The colour comes from the deepest and calmest cells of each area
+    var depth = new Uint8Array(n);
+    inside.forEach(function (c) { if (label[c] >= 0) depth[c] = 1; });
+    for (var level = 1; level < 4; level++) inside.forEach(function (c) {
+      if (depth[c] !== level) return; var ok = true;
+      beside(c, function (o) { if (label[o] !== label[c] || depth[o] < level) ok = false; });
+      if (ok) depth[c] = level + 1;
+    });
+    // In mixed yarns (tweed, melange) calm spots turn up by chance and are only a few cells wide; a printed area is solid.
+    if (inside.filter(function (c) { return depth[c] > 1; }).length < 0.18 * inside.length) { out.blend = false; return out; }
+    mids.forEach(function (m, l) {
+      if (root(l) !== l) return;
+      var group = inside.filter(function (c) { return label[c] === l; }), need = 4, best, own = 0, sum = [0, 0, 0];
+      function deep(c) { return depth[c] >= need; }
+      while (need > 1 && group.filter(deep).length < 12) need--;
+      best = group.filter(deep).sort(function (p, q) { return s.step[p] - s.step[q]; }); best = best.slice(0, Math.max(6, Math.ceil(best.length / 2)));
+      if (group.length < 8) return;      // a few stray cells are not a colour
+      best.forEach(function (c) { for (var j = 0; j < 3; j++) sum[j] += raw[3 * c + j] / best.length; });
+      cells.forEach(function (c) { if (owner[c] === l) own++; });
+      var q = describe(sum); q.share = own / n;
+      q.about = need === 1 && group.length < 25;   // a small detail, seen only just: its code is approximate
+      q.label = l; out.colours.push(q);
+    });
+    out.colours.sort(function (p, q) { return q.share - p.share; });
+    var place = {}; out.colours.forEach(function (q, j) { place[q.label] = j; });
+    out.owner = owner.map(function (l) { return place[l] === undefined ? -1 : place[l]; });
+    return out;
+  }
+
+  // The colour of the area under the finger: cells next to each other with the same colour, and none of its neighbours.
+  // x and y in pixels of the picture that was studied. about = a detail too small to be seen on its own.
+  function areaAt(s, x, y) {
+    var w = s.w, h = s.h, even = s.even, raw = s.raw, cx = Math.min(w - 1, Math.max(0, Math.floor(x / s.size))), cy = Math.min(h - 1, Math.max(0, Math.floor(y / s.size))), home = cy * w + cx;
+    function apart(c, o) { return Math.hypot(even[3 * c] - even[3 * o], even[3 * c + 1] - even[3 * o + 1], even[3 * c + 2] - even[3 * o + 2]); }
+    function nearby(reach, see) { for (var b = Math.max(0, cy - reach); b <= Math.min(h - 1, cy + reach); b++) for (var a = Math.max(0, cx - reach); a <= Math.min(w - 1, cx + reach); a++) see(b * w + a, Math.hypot(a - cx, b - cy)); }
+    var start = -1, low = Infinity, other = -1, most = 0, list = [], seen = {}, about;
+    // a finger is not exact: start at the calmest place close by that has the colour that was touched
+    nearby(5, function (c, far) { if (s.flat[c] && far <= 5.5 && far + apart(c, home) < low) { low = far + apart(c, home); start = c; } });
+    about = start < 0;
+    if (!about && !s.flat[home]) {
+      // on an edge the camera sees a mix of the two areas beside it; any other colour is a thin line or a dot
+      nearby(6, function (c) { if (s.flat[c] && apart(c, start) > most) { most = apart(c, start); other = c; } });
+      var p = 3 * start, q = 3 * (other < 0 ? start : other), worst = 8, spot = -1;
+      nearby(1, function (c) {
+        var top = 0, sum = 0, j; for (j = 0; j < 3; j++) { top += (raw[3 * c + j] - raw[p + j]) * (raw[q + j] - raw[p + j]); sum += Math.pow(raw[q + j] - raw[p + j], 2); }
+        var t = sum ? Math.min(1, Math.max(0, top / sum)) : 0, mix = [0, 1, 2].map(function (j) { return raw[p + j] + t * (raw[q + j] - raw[p + j]); });
+        var m = evenly(linearToLab(mix[0], mix[1], mix[2])), e = evenly(linearToLab(raw[3 * c], raw[3 * c + 1], raw[3 * c + 2])), off = Math.hypot(m[0] - e[0], m[1] - e[1], m[2] - e[2]);
+        if (off > worst) { worst = off; spot = c; }
+      });
+      if (spot >= 0) { about = true; start = spot; list.push(spot); }
+    }
+    if (about && !list.length) { start = home; nearby(1, function (c) { list.push(c); }); }
+    if (!about) {
+      var sx = start % w, sy = Math.floor(start / w); list.push(start); seen[start] = 1;
+      for (var i = 0; i < list.length; i++) [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (d) {
+        var nx = list[i] % w + d[0], ny = Math.floor(list[i] / w) + d[1], o = ny * w + nx;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h || seen[o] || !s.flat[o] || Math.hypot(nx - sx, ny - sy) > 12 || apart(o, start) > 4) return;
+        seen[o] = 1; list.push(o);
+      });
+    }
+    var sum = [0, 0, 0]; list.forEach(function (c) { for (var j = 0; j < 3; j++) sum[j] += raw[3 * c + j] / list.length; });
+    return { lin: sum, about: about || list.length < 8, x: (start % w + 0.5) * s.size, y: (Math.floor(start / w) + 0.5) * s.size };
+  }
+
+  // The measured area as a corrected picture in linear light.
+  function windowPicture(im, reading, p) {
+    var s = Math.min(im.w, im.h), size = Math.floor(2 * GUIDE.sample * s), x0 = Math.round(im.w / 2 - size / 2), y0 = Math.round(im.h / 2 - size / 2), out = new Float32Array(size * size * 3);
     for (var y = 0, k = 0; y < size; y++) for (var x = 0; x < size; x++) {
       var j = ((y0 + y) * im.w + x0 + x) * 3, u = (x0 + x + 0.5 - im.w / 2) / s, v = (y0 + y + 0.5 - im.h / 2) / s;
       var c = applyProfile(p, [im.lin[j] / reading.light.at(0, u, v), im.lin[j + 1] / reading.light.at(1, u, v), im.lin[j + 2] / reading.light.at(2, u, v)]);
-      out[k++] = c[0] * tune[0]; out[k++] = c[1] * tune[1]; out[k++] = c[2] * tune[2];
+      out[k++] = c[0]; out[k++] = c[1]; out[k++] = c[2];
     }
     return { w: size, h: size, lin: out };
   }
 
+  // Multiplies a picture by a gain for red, green and blue
+  function tint(pic, gain) { for (var i = 0; i < pic.lin.length; i++) pic.lin[i] *= gain[i % 3]; return pic; }
+
   // Linear picture to screen pixels (RGBA)
-  function toPixels(pic, gain) {
-    var d = new Uint8ClampedArray(pic.w * pic.h * 4), g = gain || [1, 1, 1];
-    for (var i = 0, j = 0; i < d.length; i += 4, j += 3) { for (var c = 0; c < 3; c++) d[i + c] = toScreen(pic.lin[j + c] * g[c]); d[i + 3] = 255; }
+  function toPixels(pic) {
+    var d = new Uint8ClampedArray(pic.w * pic.h * 4);
+    for (var i = 0, j = 0; i < d.length; i += 4, j += 3) { for (var c = 0; c < 3; c++) d[i + c] = toScreen(pic.lin[j + c]); d[i + 3] = 255; }
     return d;
-  }
-
-  // Average colour inside a circle; x, y and radius in picture pixels
-  function spot(pic, x, y, radius) {
-    var sum = [0, 0, 0], n = 0;
-    for (var b = Math.max(0, Math.floor(y - radius)); b <= Math.min(pic.h - 1, y + radius); b++) for (var a = Math.max(0, Math.floor(x - radius)); a <= Math.min(pic.w - 1, x + radius); a++) {
-      if ((a - x) * (a - x) + (b - y) * (b - y) > radius * radius && n) continue;
-      var j = (b * pic.w + a) * 3; sum[0] += pic.lin[j]; sum[1] += pic.lin[j + 1]; sum[2] += pic.lin[j + 2]; n++;
-    }
-    return n ? sum.map(function (v) { return v / n; }) : null;
-  }
-
-  // A picture as a small grid of cells for palette()
-  function shrink(pic, across) {
-    var k = pic.w / across, down = Math.max(1, Math.round(pic.h / k)), out = new Float32Array(across * down * 3), n = new Float32Array(across * down);
-    for (var y = 0; y < pic.h; y++) for (var x = 0; x < pic.w; x++) {
-      var q = Math.min(down - 1, Math.floor(y / k)) * across + Math.min(across - 1, Math.floor(x / k)), j = (y * pic.w + x) * 3;
-      out[3 * q] += pic.lin[j]; out[3 * q + 1] += pic.lin[j + 1]; out[3 * q + 2] += pic.lin[j + 2]; n[q]++;
-    }
-    for (var i = 0; i < n.length; i++) for (var c = 0; c < 3; c++) out[3 * i + c] /= n[i] || 1;
-    return out;
   }
 
   // Leaves out readings taken while the phone or the fabric moved. A hand that shakes a little over a bold
@@ -683,7 +784,7 @@
               GUIDE: GUIDE, PAPER: PAPER, BASIC: BASIC, CHART_LAB: CHART_LAB, toScreen: toScreen, labToLinear: labToLinear, describe: describe,
               parseColour: parseColour, linearise: linearise, readWindow: readWindow, readWhite: readWhite, readChart: readChart,
               applyProfile: applyProfile, profileLab: profileLab, fitProfile: fitProfile, checkProfile: checkProfile,
-              colourOf: colourOf, steady: steady, combine: combine, palette: palette, shadeAt: shadeAt,
-              windowPicture: windowPicture, toPixels: toPixels, spot: spot, shrink: shrink };
+              corrected: corrected, colourOf: colourOf, steady: steady, combine: combine, study: study, findColours: findColours, areaAt: areaAt, shadeAt: shadeAt,
+              windowPicture: windowPicture, toPixels: toPixels, tint: tint };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.ShadeMath = api;
 })(typeof self !== 'undefined' ? self : this);

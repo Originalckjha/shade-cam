@@ -1,7 +1,7 @@
 // Shade Cam: camera and screens. All colour maths is in shade-math.js.
 (function () {
   'use strict';
-  var M = window.ShadeMath, VERSION = '2.0', G = M.GUIDE;
+  var M = window.ShadeMath, VERSION = '2.1', G = M.GUIDE;
   var $ = function (id) { return document.getElementById(id); };
   var video = $('video'), canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
   var cam = { track: null, caps: {}, label: '', wb: false, ae: false, torch: false };
@@ -16,7 +16,7 @@
     paper: ['White paper not seen all around', 'Fill the space between the two boxes with white paper, without shadows.'],
     uneven: ['Light is uneven', 'Turn or move so that the light reaches all sides of the paper.'],
     glare: ['Too much light on the fabric', 'Tilt the phone a little or dim the light.'],
-    small: ['Move the phone closer', 'White paper shows inside the fabric box.'],
+    small: ['Move the phone closer', 'White paper shows inside the fabric box. On a white print, move the fabric a little.'],
     sheet: ['Only white paper, please', 'A plain white sheet must fill the whole picture, without shadows.'],
     chart: ['Chart not found', 'Put the whole chart inside the box, on white paper, and hold the phone flat.'],
     chartpaper: ['White paper not seen around the chart', 'Lay the chart on a white sheet that shows on all sides.'],
@@ -26,7 +26,10 @@
   var NOTE = {
     changed: CHANGED,
     slope: 'The light is a little uneven.',
-    same: 'The fabric looks the same as the paper. Is the fabric in the inner box?'
+    same: 'The fabric looks the same as the paper. Is the fabric in the inner box?',
+    fine: 'Fine pattern or mixed yarns: this is the average colour, as you see it from a distance.',
+    blend: 'Some colours run into each other. Tap the picture to read one place.',
+    about: 'This is a small detail, so its code is approximate.'
   };
 
   // ---------- small helpers ----------
@@ -46,7 +49,8 @@
   var quietUntil = 0, heard = '', times = 0;
   function show(head, body, stay) { text('headline', head); text('detail', body || ''); heard = ''; if (stay) quietUntil = Date.now() + stay; }
   function words(code) {
-    if (cam.ae && (code === 'bright' || code === 'dark')) return [SAY[code][0], CHANGED];
+    if (cam.ae && code === 'bright') return [SAY.bright[0], CHANGED];
+    if (cam.ae && code === 'dark') return [SAY.dark[0], 'White paper must be in the picture. If the light has changed, calibrate white again.'];
     if (!whiteNow && code === 'bright' && cam.caps.exposureCompensation) return ['Calibrate white first', 'The white paper is washed out. Calibrating white makes the picture darker.'];
     if (cam.wb && code === 'bright') return [SAY.bright[0], 'The white paper is washed out. Fill the whole picture around the fabric with white paper. If the light has changed, calibrate white again.'];
     return SAY[code];
@@ -311,16 +315,26 @@
   }
 
   // ---------- live view ----------
-  var smooth = null, recent = [], buffer = null, bigBuffer = null, smallBuffer = null;
+  var smooth = null, recent = [], printed = 0, buffer = null, bigBuffer = null, smallBuffer = null;
 
   function clearMeter() {
-    smooth = null; recent = [];
+    smooth = null; recent = []; printed = 0;
     $('meterswatch').className = 'empty'; $('meterswatch').style.background = '';
     text('meterhex', '#------'); text('meterrgb', 'RGB -, -, -');
   }
 
+  // A print or pattern has several colours, or one that is not the average of the whole (a ground with thin lines).
+  // whole = L*a*b* of the average, with the same corrections as the colours in the list
+  // calm = share of the cloth without texture: the colour of coarse mixed yarns is a little away from their average, too
+  function isPattern(list, whole, calm) { return list.length > 1 || (list.length === 1 && M.deltaE2000(list[0].lab, whole) > (calm < 0.6 ? 4 : 2.5)); }
+  function average(pic) { var m = [0, 0, 0], n = pic.lin.length; for (var k = 0; k < n; k++) m[k % 3] += pic.lin[k] * 3 / n; return m; }
+  function stripes(list) {      // the colours next to each other, as wide as their share
+    var at = 0, all = list.reduce(function (t, c) { return t + c.share; }, 0);
+    return list.length < 2 ? list[0].hex : 'linear-gradient(90deg, ' + list.map(function (c) { var from = at; at += c.share / all * 100; return c.hex + ' ' + from.toFixed(1) + '% ' + at.toFixed(1) + '%'; }).join(', ') + ')';
+  }
+
   function liveColour() {
-    var p = grab(320);
+    var p = grab(480);
     if (!p) return;
     buffer = M.linearise([p], buffer);
     var r = M.readWindow(buffer, white());
@@ -333,14 +347,25 @@
       return;
     }
     var pr = profile(), lab = M.profileLab(pr, r.ratio);
-    var near = smooth && M.deltaE2000(M.profileLab(pr, smooth), lab) < 4;
+    // two pictures in a row decide, so that the display does not jump between plain and print
+    var found = M.findColours(M.study(M.windowPicture(buffer, r, pr)));
+    printed = Math.max(-2, Math.min(2, printed + (isPattern(found.colours, lab, found.flat) || found.flat < 0.6 ? 1 : -1)));
+    var print = printed > 0;
+    var near = smooth && M.deltaE2000(M.profileLab(pr, smooth), lab) < (print ? 8 : 4);
     smooth = near ? smooth.map(function (v, i) { return 0.65 * v + 0.35 * r.ratio[i]; }) : r.ratio;
     recent = near ? recent.concat([lab]).slice(-6) : [lab];
     var c = M.colourOf(smooth, pr, taught()), mid = M.profileLab(pr, smooth);
-    var steady = recent.length > 4 && recent.every(function (q) { return M.deltaE2000(q, mid) < 1; });
-    $('meterswatch').className = ''; $('meterswatch').style.background = c.hex;
-    text('meterhex', c.hex); text('meterrgb', 'RGB ' + c.rgb.join(', '));
-    tell((steady ? 'ready' : 'moving') + r.warning, steady ? 'Ready. Press READ COLOUR' : 'Hold still...', NOTE[r.warning] || (steady ? 'Keep the phone still for two seconds.' : 'Fabric in the inner box, white paper all around it.'));
+    // a small movement changes the average of a bold print much more than that of a plain fabric
+    var steady = recent.length > 4 && recent.every(function (q) { return M.deltaE2000(q, mid) < (print ? 4 : 1); }), note = print && r.warning === 'same' ? '' : r.warning;
+    if (print) {
+      var list = found.colours;
+      $('meterswatch').className = list.length > 1 ? '' : 'empty'; $('meterswatch').style.background = list.length > 1 ? stripes(list) : '';
+      text('meterhex', list.length > 1 ? 'Print' : 'Pattern'); text('meterrgb', 'Press READ COLOUR' + (list.length > 1 ? ' to see each colour' : ''));
+    } else {
+      $('meterswatch').className = ''; $('meterswatch').style.background = c.hex;
+      text('meterhex', c.hex); text('meterrgb', 'RGB ' + c.rgb.join(', '));
+    }
+    tell((steady ? 'ready' : 'moving') + note, steady ? 'Ready. Press READ COLOUR' : 'Hold still...', NOTE[note] || (steady ? 'Keep the phone still for two seconds.' : 'Fabric in the inner box, white paper all around it.'));
   }
 
   function liveWhite() {
@@ -383,7 +408,7 @@
         // 24 pictures, and a few more if the newest one was taken during a movement
         if (i >= 24 && (good.length < 15 || M.steady(good, pr).indexOf(last.r.ratio) >= 0)) break;
         await nextFrame();
-        var p = grab(720);
+        var p = grab(960);      // small motifs need all the detail the camera gives
         if (!p) continue;
         var im = M.linearise([p], bigBuffer), r = M.readWindow(im, w);
         if (r.problem) { bad[r.problem] = (bad[r.problem] || 0) + 1; bigBuffer = im; continue; }
@@ -402,31 +427,48 @@
       good = M.steady(good, pr);
       if (good.length < 15 || good.indexOf(last.r.ratio) < 0) { show('The picture moved', 'Hold the phone still until the colour is shown, and try again.', 3500); return; }
       var colour = M.combine(good, pr, taught()), warn = Object.keys(seen).filter(function (k) { return seen[k] > good.length / 2; })[0];
-      // the same fine correction for the palette as for the whole area (a taught colour)
-      var plain = M.applyProfile(pr, colour.ratio), shift = plain.map(function (v, c) { return v > 0.002 ? colour.lin[c] / v : 1; });
-      var cells = last.r.grid.slice();
-      for (var k = 0; k < cells.length; k += 3) { var q = M.applyProfile(pr, [cells[k], cells[k + 1], cells[k + 2]]); for (var c = 0; c < 3; c++) cells[k + c] = q[c] * shift[c]; }
-      now = {
-        from: 'camera', whole: colour, colour: colour, spot: null, pick: null, good: good, warning: warn || '', white: whiteNow, chart: !!cal().chart,
-        pic: M.windowPicture(last.im, last.r, pr, colour), gain: [1, 1, 1], palette: M.palette(cells, last.r.n)
-      };
+      var pic = M.windowPicture(last.im, last.r, pr);
+      now = { from: 'camera', whole: colour, colour: colour, good: good, warning: warn || '', white: whiteNow, chart: !!cal().chart };
+      lookAt(pic);
+      if (now.pattern) now.warning = warn === 'same' ? '' : now.warning;
+      else {     // the picture of a plain fabric gets the same fine correction as its code
+        lookAt(M.tint(pic, average(pic).map(function (v, c) { return v > 0.002 && colour.lin[c] > 0 ? Math.min(3, colour.lin[c] / v) : 1; })), true);
+      }
       showResult();
     });
   }
 
   // ---------- result ----------
-  function drawPicture() {
-    var c = $('picture'), p = now.pic;
-    c.width = p.w; c.height = p.h;
-    c.getContext('2d').putImageData(new ImageData(M.toPixels(p, now.gain), p.w, p.h), 0, 0);
+  // Finds the colours in a picture and keeps everything needed to show them and to read single places
+  // plain = known to be one colour; its picture already has every correction, so it must not be judged again
+  function lookAt(pic, plain) {
+    var look = M.study(pic), found = M.findColours(look), list = found.colours;
+    if (now.from === 'camera') {      // a colour taught by the user corrects each colour of a print on its own
+      list = list.map(function (c) { var q = M.corrected(c.lin, profile(), taught()); q.share = c.share; q.about = c.about; return q; });
+    } else list = list.slice(0, 12);
+    now.pic = pic; now.look = look; now.found = found; now.spot = now.pick = null; now.shown = false; now.kept = '';
+    now.pattern = !plain && (now.from === 'photo' ? list.length > 1 : isPattern(list, now.whole.lab, found.flat));
+    now.palette = now.pattern ? list : [];
   }
-  function how() { return now.from === 'photo' ? 'photo' : (now.white ? (now.chart ? 'white paper + chart' : 'white paper') : 'not calibrated') + (now.spot ? ', one spot' : now.pick !== null ? ', one colour of a pattern' : ''); }
-  function percent(c) { return Math.round(c.share * 100) + ' %'; }
+
+  function drawPicture() {
+    var c = $('picture'), p = now.pic, d = M.toPixels(p), z = now.look.size, w = now.look.w, h = now.look.h;
+    // a chosen colour stays bright, the rest of the fabric fades
+    if (now.shown && now.pick !== null) for (var y = 0, i = 0; y < p.h; y++) for (var x = 0; x < p.w; x++, i += 4) {
+      if (now.found.owner[Math.min(h - 1, Math.floor(y / z)) * w + Math.min(w - 1, Math.floor(x / z))] === now.pick) continue;
+      for (var k = 0; k < 3; k++) d[i + k] = 142 + (d[i + k] - 142) * 0.2;
+    }
+    c.width = p.w; c.height = p.h;
+    c.getContext('2d').putImageData(new ImageData(d, p.w, p.h), 0, 0);
+  }
+  function how() { return now.from === 'photo' ? 'photo' : (now.white ? (now.chart ? 'white paper + chart' : 'white paper') : 'not calibrated') + (now.spot ? ', one spot' : ''); }
+  function percent(c) { return c.share < 0.01 ? 'under 1\u00a0%' : Math.round(c.share * 100) + '\u00a0%'; }
 
   function showCodes() {
-    var c = now.colour, camera = now.from === 'camera', spot = !!now.spot, pattern = now.palette.length > 1, notes = [], ok = false;
+    var c = now.colour, camera = now.from === 'camera', spot = !!now.spot, pattern = now.pattern, notes = [], ok = false;
     $('swatch').style.background = c.hex;
-    text('hex', c.hex); text('rgb', c.rgb.join(', ')); text('labline', labText(c)); text('save', 'Save');
+    text('hex', c.hex); text('rgb', c.rgb.join(', ')); text('labline', labText(c)); text('save', now.kept === saveKey() ? 'Saved' : saveName());
+    $('bars').hidden = camera && pattern;      // a print shows its colours instead, so that all of them fit on the screen
     $('bars').textContent = '';
     [['R', '#b3181f'], ['G', '#0f6a2c'], ['B', '#1c46b0']].forEach(function (x, i) {
       var row = make('div', 'bar'), track = make('div'), fill = make('i');
@@ -434,7 +476,7 @@
       track.appendChild(fill); row.appendChild(make('span', '', x[0])); row.appendChild(track); row.appendChild(make('b', 'num', String(c.rgb[i])));
       $('bars').appendChild(row);
     });
-    text('swatchcap', spot ? 'This spot' : now.pick !== null ? 'Colour ' + (now.pick + 1) + ', ' + percent(c) + ' of the ' + (camera ? 'fabric' : 'photo') : pattern ? 'Average of the pattern' : 'Whole area');
+    text('swatchcap', spot ? 'This spot' : now.pick !== null ? 'Colour ' + (now.pick + 1) + ', ' + percent(c) + (camera ? '' : ' of the photo') : pattern ? 'Average of the pattern' : 'Whole area');
     $('mark').hidden = !spot;
     if (spot) { $('mark').style.left = now.spot[0] / now.pic.w * 100 + '%'; $('mark').style.top = now.spot[1] / now.pic.h * 100 + '%'; }
     $('spotrow').hidden = !camera || (!spot && now.pick === null);
@@ -442,15 +484,17 @@
     $('teachbox').hidden = !camera || spot || pattern;
     document.querySelectorAll('#chips button').forEach(function (b, i) { b.setAttribute('aria-pressed', i === now.pick); });
     if (camera) {
-      ok = now.white && !now.warning && now.whole.spread <= 1;
-      notes.push(now.whole.spread <= 1 ? 'Steady within dE ' + f1(now.whole.spread) + '.' : 'The reading moved by dE ' + f1(now.whole.spread) + '. Hold the phone steadier.');
+      ok = now.white && !now.warning && (pattern || now.whole.spread <= 1);
+      // the average of a print moves with the pattern, so it says nothing about the hand
+      if (!pattern) notes.push(now.whole.spread <= 1 ? 'Steady within dE ' + f1(now.whole.spread) + '.' : 'The reading moved by dE ' + f1(now.whole.spread) + '. Hold the phone steadier.');
+      if (pattern ? now.found.blend : now.found.flat < 0.6) notes.push(pattern ? NOTE.blend : NOTE.fine);
       if (now.warning) notes.push(NOTE[now.warning]);
       notes.push(!now.white ? 'White paper was not calibrated.' : now.chart ? 'Calibrated with white paper and colour chart.' : 'Calibrated with white paper. A colour chart makes it more exact.');
-      if (pattern) notes.push('This fabric has ' + now.palette.length + ' colours. Tap one to see its code.');
       if (c.taught && !spot) notes.push('Corrected with a colour you taught.');
     } else {
       notes.push(now.paper ? 'Corrected with the white paper in the photo. Less exact than the live camera.' : 'Colours exactly as they are in the photo. The light in the photo is not corrected.');
     }
+    if (c.about) notes.unshift(NOTE.about);
     if (c.outside) notes.push('This colour is more vivid than HEX and RGB can show. This is the nearest code.');
     $('qualitydot').className = 'dot' + (ok ? ' ok' : '');
     text('quality', notes.join(' '));
@@ -458,15 +502,18 @@
 
   function showPalette() {
     var list = now.palette;
-    $('palettebox').hidden = list.length < 2;
-    text('palettehead', now.from === 'photo' ? 'Main colours in this photo' : 'Colours in this fabric');
+    $('palettebox').hidden = !now.pattern;
+    text('palettehead', now.from === 'photo' ? 'Main colours in this photo' : list.length > 1 ? list.length + ' colours in this fabric' : 'Main colour of this fabric');
     $('chips').textContent = '';
     list.forEach(function (c, i) {
       var b = make('button'), sw = make('i');
       sw.style.background = c.hex;
-      b.appendChild(sw); b.appendChild(make('span', 'code', c.hex)); b.appendChild(make('br')); b.appendChild(document.createTextNode(percent(c)));
+      b.appendChild(sw); b.appendChild(make('span', 'code', c.hex)); b.appendChild(make('br')); b.appendChild(document.createTextNode(percent(c) + (c.about ? ', approx.' : '')));
       b.setAttribute('aria-label', 'Colour ' + (i + 1) + ', ' + c.hex + ', ' + percent(c));
-      b.onclick = function () { now.spot = null; now.pick = i; now.colour = c; showCodes(); $('pair').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); };
+      b.onclick = function () {      // a second tap shows the whole picture again
+        now.shown = !(now.shown && now.pick === i); now.spot = null; now.pick = i; now.colour = c;
+        drawPicture(); showCodes(); $('pair').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      };
       $('chips').appendChild(b);
     });
   }
@@ -474,37 +521,39 @@
   function showResult() {
     var photo = now.from === 'photo';
     $('pair').classList.toggle('photo', photo);
+    $('pair').classList.toggle('print', !photo && now.pattern);
     $('whiterow').hidden = !photo;
     text('again', photo ? 'BACK TO CAMERA' : 'READ ANOTHER');
-    text('shotcap', photo ? 'Tap the photo to read a spot' : 'Fabric. Tap to read one spot');
+    text('shotcap', photo ? 'Tap the photo to read a spot' : now.pattern ? 'Tap any part of the print to read it' : 'Fabric. Tap to read one spot');
     $('name').value = ''; $('typed').value = ''; text('teachnote', ''); $('teachbox').open = false; showTyped();
-    if (!photo && now.palette.length > 1) { now.pick = 0; now.colour = now.palette[0]; }
+    if (!photo && now.pattern) { now.pick = 0; now.colour = now.palette[0]; }
     drawPicture(); showPalette(); showCodes();
     setMode('result');
   }
 
   var pickWhite = false;
+  // Reads the area under the finger, or around a place in the picture
+  function readSpot(x, y) {
+    var q = M.areaAt(now.look, x, y);
+    now.spot = [q.x, q.y]; now.pick = null; now.shown = false;
+    now.colour = now.from === 'camera' && now.pattern ? M.corrected(q.lin, profile(), taught()) : M.describe(q.lin);
+    now.colour.about = q.about;
+  }
   $('picture').onclick = function (e) {
     var b = $('picture').getBoundingClientRect(), p = now.pic, x = (e.clientX - b.left) / b.width * p.w, y = (e.clientY - b.top) / b.height * p.h;
-    var size = Math.max(2, (now.from === 'photo' ? 0.02 : 0.05) * Math.min(p.w, p.h)), lin = M.spot(p, x, y, size);
-    if (!lin) return;
     if (pickWhite) {
       pickWhite = false;
+      var lin = M.areaAt(now.look, x, y).lin, at = now.spot || [p.w / 2, p.h / 2];
       if (Math.min(lin[0], lin[1], lin[2]) < 0.08) { text('shotcap', 'That spot is too dark to be white paper. Press the button and try again.'); return; }
-      now.gain = lin.map(function (v) { return M.PAPER / v; }); now.paper = true;
-      var cells = M.shrink(p, 56);
-      for (var i = 0; i < cells.length; i++) cells[i] *= now.gain[i % 3];
-      now.palette = M.palette(cells, 56);
-      drawPicture(); showPalette();
+      now.paper = true;
+      lookAt(M.tint(p, lin.map(function (v) { return M.PAPER / v; })));
+      readSpot(at[0], at[1]);
+      showPalette();
       text('shotcap', 'White is set. Tap the photo to read a spot');
-      if (!now.spot) now.spot = [p.w / 2, p.h / 2];
-      lin = M.spot(p, now.spot[0], now.spot[1], size);
-    } else now.spot = [x, y];
-    now.pick = null;
-    now.colour = M.describe(lin.map(function (v, c) { return v * now.gain[c]; }));
-    showCodes();
+    } else readSpot(x, y);
+    drawPicture(); showCodes();
   };
-  $('whole').onclick = function () { now.spot = now.pick = null; now.colour = now.whole; showCodes(); };
+  $('whole').onclick = function () { now.spot = now.pick = null; now.shown = false; now.colour = now.whole; drawPicture(); showCodes(); };
   $('photowhite').onclick = function () { pickWhite = true; text('shotcap', 'Now tap the white paper in the photo'); $('shot').scrollIntoView({ block: 'center' }); };
 
   // ---------- a photo instead of the camera ----------
@@ -520,10 +569,11 @@
       x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
       x.drawImage(img, 0, 0, c.width, c.height);
       URL.revokeObjectURL(url);
-      var im = M.linearise([x.getImageData(0, 0, c.width, c.height)]), at = [im.w / 2, im.h / 2];
-      var colour = M.describe(M.spot(im, at[0], at[1], Math.max(2, 0.02 * Math.min(im.w, im.h))));
+      var im = M.linearise([x.getImageData(0, 0, c.width, c.height)]);
       pickWhite = false;
-      now = { from: 'photo', whole: colour, colour: colour, spot: at, pick: null, warning: '', pic: im, gain: [1, 1, 1], palette: M.palette(M.shrink(im, 56), 56) };
+      now = { from: 'photo', warning: '' };
+      lookAt(im);
+      readSpot(im.w / 2, im.h / 2);
       showResult();
     };
     img.onerror = function () { URL.revokeObjectURL(url); show('Photo not opened', 'This file is not a picture the browser can read.', 4000); };
@@ -549,27 +599,35 @@
   $('copyhex').onclick = function () { copy(now.colour.hex, $('copyhex')); };
   $('copyrgb').onclick = function () { copy(now.colour.rgb.join(', '), $('copyrgb')); };
 
+  // A print is saved with all its colours under one name, a tapped spot or a plain fabric with one
+  function saveName() { return now.pattern && !now.spot ? 'Save ' + (now.palette.length > 1 ? 'all ' + now.palette.length + ' colours' : 'this colour') : now.spot ? 'Save this spot' : 'Save'; }
+  function saveKey() { return now.spot ? now.spot.join() : 'all'; }      // looking at other colours of a saved print must not offer to save it again
+  function entry(c) {
+    return { hex: c.hex, rgb: c.rgb, lab: [c.lab.L, c.lab.a, c.lab.b].map(function (v) { return Math.round(v * 10) / 10; }), share: c.share === undefined ? '' : Math.round(c.share * 1000) / 10, about: !!c.about };
+  }
   $('save').onclick = function () {
-    if ($('save').textContent !== 'Save') return;   // this one is saved already
-    var c = now.colour;
-    saved.unshift({
-      t: Date.now(), name: $('name').value.trim() || 'Colour ' + (saved.length + 1), hex: c.hex, rgb: c.rgb,
-      lab: [c.lab.L, c.lab.a, c.lab.b].map(function (v) { return Math.round(v * 10) / 10; }), how: how(), spread: now.from === 'camera' ? Math.round(now.whole.spread * 100) / 100 : ''
-    });
+    if ($('save').textContent !== saveName()) return;   // this one is saved already
+    var all = now.pattern && !now.spot, e = entry(all ? now.palette[0] : now.colour);
+    e.t = Date.now(); e.name = $('name').value.trim() || (all ? 'Print ' : 'Colour ') + (saved.length + 1); e.how = how();
+    e.spread = now.from === 'camera' && !now.pattern ? Math.round(now.whole.spread * 100) / 100 : '';
+    if (all) e.colours = now.palette.map(entry);
+    saved.unshift(e);
     saved = saved.slice(0, 500);
-    text('save', keep('shadecam-colours', saved) ? 'Saved' : 'Not kept');
+    now.kept = keep('shadecam-colours', saved) ? saveKey() : '';
+    text('save', now.kept ? 'Saved' : 'Not kept');
     showSaved(); refresh();
   };
-  $('name').oninput = function () { text('save', 'Save'); };
+  $('name').oninput = function () { now.kept = ''; text('save', saveName()); };
 
   function showSaved() {
     $('savedlist').textContent = '';
     saved.forEach(function (s) {
       var row = make('div', 'item'), sw = make('i'), info = make('div'), cp = make('button', '', 'Copy'), del = make('button', '', '\u00d7');
-      sw.style.background = s.hex;
-      info.appendChild(make('b', '', s.name)); info.appendChild(make('br')); info.appendChild(make('span', 'code', s.hex));
-      info.appendChild(make('small', '', 'RGB ' + s.rgb.join(', ') + ' \u00b7 ' + when(s.t)));
-      cp.onclick = function () { copy(s.hex, cp); };
+      var codes = (s.colours || [s]).map(function (c) { return c.hex; }).join(', ');
+      sw.style.background = s.colours ? stripes(s.colours) : s.hex;
+      info.appendChild(make('b', '', s.name)); info.appendChild(make('br')); info.appendChild(make('span', 'code', codes));
+      info.appendChild(make('small', '', (s.colours ? s.colours.length + ' colours' : 'RGB ' + s.rgb.join(', ')) + ' \u00b7 ' + when(s.t)));
+      cp.onclick = function () { copy(codes, cp); };
       del.setAttribute('aria-label', 'Delete ' + s.name);
       del.onclick = function () {
         if (del.dataset.sure) { saved.splice(saved.indexOf(s), 1); keep('shadecam-colours', saved); showSaved(); refresh(); return; }
@@ -592,8 +650,13 @@
     document.body.appendChild(a); a.click(); a.remove();
   }
   $('export').onclick = function () {
-    var rows = saved.map(function (s) { return [new Date(s.t).toLocaleString('sv'), s.name, s.hex].concat(s.rgb, s.lab, [s.how, s.spread]).map(cellText).join(','); });
-    saveFile('shade-cam-colours.csv', 'time,name,HEX,R,G,B,L,a,b,calibration,steady within dE\n' + rows.join('\n') + '\n');
+    var rows = [];
+    saved.forEach(function (s) {
+      (s.colours || [s]).forEach(function (c, i) {
+        rows.push([new Date(s.t).toLocaleString('sv'), s.name, s.colours ? i + 1 : '', s.colours ? c.share : '', c.hex].concat(c.rgb, c.lab, [s.how + (c.about ? ', approximate' : ''), s.spread]).map(cellText).join(','));
+      });
+    });
+    saveFile('shade-cam-colours.csv', 'time,name,colour of print,share %,HEX,R,G,B,L,a,b,calibration,steady within dE\n' + rows.join('\n') + '\n');
   };
 
   // ---------- teach one known colour ----------
@@ -614,7 +677,7 @@
     taughtAll = taughtAll.slice(-60);
     keep('shadecam-taught', taughtAll);
     now.whole = now.colour = M.combine(now.good, pr, taught());
-    now.gain = now.gain.map(function (g, c) { return old[c] > 0.002 ? g * now.whole.lin[c] / old[c] : g; });
+    lookAt(M.tint(now.pic, old.map(function (v, c) { return v > 0.002 ? now.whole.lin[c] / v : 1; })), true);
     drawPicture(); showCodes(); refresh();
     text('teachnote', 'Taught. This shade was dE ' + f1(off) + ' off and now reads ' + now.whole.hex + '.');
   };
@@ -680,17 +743,22 @@
   // ---------- compare two fabrics side by side ----------
   var FRAMES = 8, KEY = 'shadecam-results', lastDeltaE = null;
 
-  // One camera frame -> patch for each box (middle 60 % of the box)
+  // The middle 60 % of a box, as pixels of the last picture taken
+  function boxPixels(k) {
+    var b = BOXES[k], mx = (b[2] - b[0]) * 0.2, my = (b[3] - b[1]) * 0.2, w = canvas.width, h = canvas.height;
+    return ctx.getImageData(Math.round((b[0] + mx) * w), Math.round((b[1] + my) * h), Math.max(1, Math.round((b[2] - b[0] - 2 * mx) * w)), Math.max(1, Math.round((b[3] - b[1] - 2 * my) * h)));
+  }
+  // One camera frame -> patch for each box
   function grabBoxes() {
-    var p = grab(360), out = {};
-    if (!p) return null;
-    Object.keys(BOXES).forEach(function (k) {
-      var b = BOXES[k], mx = (b[2] - b[0]) * 0.2, my = (b[3] - b[1]) * 0.2, w = p.width, h = p.height;
-      var x = Math.round((b[0] + mx) * w), y = Math.round((b[1] + my) * h);
-      var bw = Math.max(1, Math.round((b[2] - b[0] - 2 * mx) * w)), bh = Math.max(1, Math.round((b[3] - b[1] - 2 * my) * h));
-      out[k] = M.patch(ctx.getImageData(x, y, bw, bh).data);
-    });
+    if (!grab(360)) return null;
+    var out = {};
+    Object.keys(BOXES).forEach(function (k) { out[k] = M.patch(boxPixels(k).data); });
     return out;
+  }
+  // What lies in this box of the last picture: 'print', 'fine' (a fine pattern or mixed yarns) or '' (plain)
+  function clothIn(k, white) {
+    var pic = M.tint(M.linearise([boxPixels(k)]), white.mean.map(function (v) { return M.PAPER / Math.max(v, 0.01); })), found = M.findColours(M.study(pic));
+    return isPattern(found.colours, M.describe(average(pic)).lab, found.flat) ? 'print' : found.flat < 0.6 ? 'fine' : '';
   }
 
   function measure(swapped) {
@@ -706,8 +774,12 @@
       }
       var r = M.compare(frames, profile());
       if (r.problem) { show('Cannot measure', r.problem); return; }
-      var note;
-      if (swapped && lastDeltaE !== null) {
+      // one more picture with all the detail the camera gives: in the small ones a print and a tweed look alike
+      var light = frames[frames.length - 1].white, cloth = grab(960) ? clothIn('left', light) + ' ' + clothIn('right', light) : '', print = /print/.test(cloth), note;
+      if (print) {
+        lastDeltaE = null;
+        note = 'This is a print. Only the average of the pattern was compared, so one wrong colour can hide in it. Read each fabric in "Read colour" and compare the code of every colour.';
+      } else if (swapped && lastDeltaE !== null) {
         note = M.swapAgrees(lastDeltaE, r.deltaE)
           ? 'Swap check OK: ' + f1(lastDeltaE) + ' and ' + f1(r.deltaE) + ' agree.'
           : 'UNEVEN LIGHT: ' + f1(lastDeltaE) + ' before, ' + f1(r.deltaE) + ' after the swap. Do not trust this result. Move to even light and start again.';
@@ -716,6 +788,7 @@
         lastDeltaE = r.deltaE;
         note = 'Now swap the two fabrics and press SWAP CHECK.';
       }
+      if (!print && /fine/.test(cloth)) note = 'Fine pattern or mixed yarns: the average colours were compared. ' + note;
       var two = [['Approved', r.standard], ['Sample', r.sample]].map(function (x) { var c = M.describe(M.labToLinear(x[1])); c.name = x[0]; return c; });
       two.forEach(function (c, i) {
         var fig = $('twins').children[i];
@@ -723,8 +796,8 @@
         fig.children[1].textContent = c.name + ' ' + c.hex + ', RGB ' + c.rgb.join(', ');
       });
       $('twins').dataset.ready = '1';
-      show('dE ' + f1(r.deltaE) + '  ' + r.verdict, 'Sample is: ' + r.direction + '\nApproved ' + labText(two[0]) + '\nSample ' + labText(two[1]) + '\n' + note);
-      record([new Date().toLocaleString('sv'), swapped ? 'swap check' : 'measure', r.deltaE.toFixed(2), r.verdict, r.direction.replace(/, /g, ' '),
+      show(print ? 'Print: average dE ' + f1(r.deltaE) : 'dE ' + f1(r.deltaE) + '  ' + r.verdict, (print ? '' : 'Sample is: ' + r.direction + '\n') + 'Approved ' + labText(two[0]) + '\nSample ' + labText(two[1]) + '\n' + note);
+      record([new Date().toLocaleString('sv'), swapped ? 'swap check' : 'measure', r.deltaE.toFixed(2), print ? 'PRINT: average only' : r.verdict, r.direction.replace(/, /g, ' '),
         f1(r.standard.L), f1(r.standard.a), f1(r.standard.b), f1(r.sample.L), f1(r.sample.a), f1(r.sample.b)].join(','));
     }).then(function () { $('swap').disabled = lastDeltaE === null; });
   }

@@ -63,10 +63,13 @@
 
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .pair.photo { grid-template-columns: 1fr; }
+  .pair.print { grid-template-columns: 72px 1fr; }      /* a large picture, so that a finger can hit small motifs */
   figure { margin: 0; }
   figcaption { font-size: 13px; margin-top: 4px; }
   #swatch { aspect-ratio: 1; border-radius: 6px; }
   .photo #swatch { aspect-ratio: auto; height: 84px; }
+  .print figure:first-child { display: flex; flex-direction: column; }
+  .print #swatch { aspect-ratio: auto; flex: 1; }
   #shot { position: relative; line-height: 0; }
   #picture { width: 100%; border-radius: 6px; cursor: crosshair; touch-action: manipulation; }
   #mark { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1.5px #000, inset 0 0 0 1.5px #000; pointer-events: none; }
@@ -85,6 +88,8 @@
   #chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
   #chips button { padding: 6px; background: var(--booth); color: var(--ink); border: 0; font-size: 14px; line-height: 1.25; }
   #chips i { display: block; height: 44px; border-radius: 6px; margin-bottom: 5px; }
+  #chips button[aria-pressed=true] { box-shadow: 0 0 0 3px #fff; }
+  .hint { color: var(--soft); font-size: 14px; margin: 8px 0 0; }
 
   .step { background: var(--panel); border-radius: 10px; padding: 12px; margin-top: 10px; }
   .step .state { margin-top: 4px; }
@@ -190,10 +195,10 @@
     <div id="bars"></div>
     <p id="labline" class="num"></p>
   </div>
+  <div id="palettebox"><h2 id="palettehead">Colours in this fabric</h2><div id="chips"></div><p class="hint">Tap a colour to see where it is. Lines and dots smaller than about 3 mm cannot be read exactly.</p></div>
   <p class="state"><span class="dot" id="qualitydot"></span><span id="quality"></span></p>
   <div class="row" id="spotrow" hidden><button id="whole">Whole area</button></div>
   <div class="row" id="whiterow" hidden><button id="photowhite">Set white from the photo</button></div>
-  <div id="palettebox"><h2 id="palettehead">Colours in this fabric</h2><div id="chips"></div></div>
   <div class="row"><input id="name" aria-label="Name or roll number" placeholder="Name or roll number" maxlength="60" autocomplete="off"><button id="save" style="flex:none">Save</button></div>
   <div class="row"><button id="again" class="main">READ ANOTHER</button></div>
   <details id="teachbox">
@@ -259,6 +264,7 @@
     <li>Wait for the green boxes, press READ COLOUR and hold still.</li>
     <li>Always use the same paper, light and height.</li>
   </ol>
+  <p><b>Prints:</b> lay the fabric so that all its colours show in the hole. You get a list with the code and share of each colour. For a large design, read several places. Colours that run into each other have no single code: tap the picture to read one place.</p>
   <p>A phone is a good guide, not a lab instrument. Trust the code more than the screen: True Tone and Night Shift change how colours look on the phone.</p>
   <p>Pictures and codes stay on this phone. Nothing is uploaded.</p>
 </details>
@@ -272,9 +278,10 @@
     <li>Swap the two fabrics and press SWAP CHECK. If it says UNEVEN LIGHT, do not trust the result.</li>
   </ol>
   <p>This is a rough guide. Below about dE 1.5 a phone camera cannot tell.</p>
+  <p><b>Prints:</b> this compares only the average of the pattern. For a print, use Read colour and compare the code of every colour.</p>
 </details>
-<p id="about">Version 2.0</p>
-<script src="shade-math.js?v=2.0"></script>
-<script src="app.js?v=2.0"></script>
+<p id="about">Version 2.1</p>
+<script src="shade-math.js?v=2.1"></script>
+<script src="app.js?v=2.1"></script>
 </body>
 </html>
