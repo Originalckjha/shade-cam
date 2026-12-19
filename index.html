@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0c1416">
+<title>Shade Cam</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #0c1416; color: #f3f5f4; font: 16px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { padding: env(safe-area-inset-top) 12px calc(env(safe-area-inset-bottom) + 16px); max-width: 560px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 12px 0 8px; }
+  #stage { position: relative; margin: 0 auto; background: #000; border-radius: 10px; overflow: hidden; width: 100%; aspect-ratio: 3 / 4; max-height: 56vh; }
+  video { width: 100%; height: 100%; display: block; object-fit: fill; }
+  .box { position: absolute; border: 3px solid #fff; }
+  .box span { position: absolute; left: -3px; top: 100%; background: rgba(0,0,0,.65); color: #fff; font-size: 12px; font-weight: 600; padding: 2px 6px; white-space: nowrap; }
+  #headline { font-size: 21px; font-weight: 700; margin: 14px 0 4px; }
+  #detail { margin: 0 0 12px; color: #d3dbda; white-space: pre-line; min-height: 4.4em; }
+  .row { display: flex; gap: 8px; margin-top: 8px; }
+  button { flex: 1; font: inherit; font-weight: 600; padding: 13px 8px; border-radius: 10px; border: 1px solid #56686b; background: #1d2b2e; color: #f3f5f4; }
+  button.main { background: #0f7d8c; border-color: #0f7d8c; }
+  button:disabled { opacity: .45; }
+  details { margin-top: 18px; color: #d3dbda; }
+  summary { font-weight: 600; color: #f3f5f4; padding: 6px 0; }
+  li { margin: 4px 0; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Shade Cam</h1>
+<div id="stage">
+  <video id="video" playsinline muted autoplay></video>
+  <div class="box" data-box="white"><span>WHITE PAPER</span></div>
+  <div class="box" data-box="left"><span>APPROVED</span></div>
+  <div class="box" data-box="right"><span>SAMPLE</span></div>
+</div>
+<p id="headline" role="status">Ready</p>
+<p id="detail">Press Start camera and allow the camera.</p>
+<div class="row"><button id="start" class="main">Start camera</button></div>
+<div class="row">
+  <button id="measure" class="main" hidden>MEASURE</button>
+  <button id="swap" hidden disabled>SWAP CHECK</button>
+</div>
+<div class="row">
+  <button id="torch" hidden>Torch: OFF</button>
+  <button id="save" hidden>Save results</button>
+</div>
+<details>
+  <summary>How to use</summary>
+  <ol>
+    <li>Lay the approved fabric and the sample side by side on a large white sheet, each folded to 4 layers.</li>
+    <li>Use even daylight or a light box. No direct sun, no shadows.</li>
+    <li>Hold the phone flat above them so the white sheet fills the top box, the approved fabric the left box and the sample the right box.</li>
+    <li>Press MEASURE and hold still.</li>
+    <li>Swap the two fabrics and press SWAP CHECK. If it says UNEVEN LIGHT, do not trust the result.</li>
+  </ol>
+  <p>This is a rough guide. Below about dE 1.5 a phone camera cannot tell.</p>
+</details>
+<script src="shade-math.js"></script>
+<script>
+(function () {
+  'use strict';
+  // Boxes as fractions of the camera picture: left, top, right, bottom
+  var BOXES = { white: [0.30, 0.06, 0.70, 0.24], left: [0.08, 0.36, 0.46, 0.86], right: [0.54, 0.36, 0.92, 0.86] };
+  var FRAMES = 8, KEY = 'shadecam-results';
+  var $ = function (id) { return document.getElementById(id); };
+  var video = $('video'), canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
+  var track = null, caps = {}, busy = false, torch = false, lastDeltaE = null, exposure = 0;
+
+  Object.keys(BOXES).forEach(function (k) {
+    var b = BOXES[k], el = document.querySelector('[data-box="' + k + '"]');
+    el.style.left = b[0] * 100 + '%'; el.style.top = b[1] * 100 + '%';
+    el.style.width = (b[2] - b[0]) * 100 + '%'; el.style.height = (b[3] - b[1]) * 100 + '%';
+  });
+
+  function show(head, body) { $('headline').textContent = head; $('detail').textContent = body; }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  // Camera settings are best effort: iPhone Safari offers almost none of them.
+  function setCamera(settings) {
+    if (!track || !track.applyConstraints) return Promise.resolve(false);
+    return track.applyConstraints({ advanced: [settings] }).then(function () { return true; }, function () { return false; });
+  }
+  function can(name, value) { var c = caps[name]; return Array.isArray(c) ? c.indexOf(value) >= 0 : !!c; }
+
+  async function start() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      show('Camera not available', 'Open this page in Safari or Chrome, on an address that starts with https.');
+      return;
+    }
+    try {
+      var stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } } });
+      video.srcObject = stream;
+      await video.play();
+      track = stream.getVideoTracks()[0];
+      caps = track.getCapabilities ? track.getCapabilities() : {};
+      if (video.videoWidth) $('stage').style.aspectRatio = video.videoWidth + ' / ' + video.videoHeight;
+      $('start').hidden = true; $('measure').hidden = false; $('swap').hidden = false; $('save').hidden = false;
+      $('torch').hidden = !caps.torch;
+      show('Camera ready', 'White sheet in the top box, approved fabric left, sample right. Then press MEASURE.');
+    } catch (e) {
+      show('Camera not allowed', e && e.name === 'NotAllowedError'
+        ? 'Allow the camera for this page in the browser settings, then reload.'
+        : 'The camera could not start (' + (e && e.name || 'error') + '). Close other apps using the camera and reload.');
+    }
+  }
+
+  // One camera frame -> patch for each box (middle 60 % of the box)
+  function grab() {
+    var w = 360, h = Math.round(w * video.videoHeight / video.videoWidth) || 480;
+    canvas.width = w; canvas.height = h;
+    ctx.drawImage(video, 0, 0, w, h);
+    var out = {};
+    Object.keys(BOXES).forEach(function (k) {
+      var b = BOXES[k], mx = (b[2] - b[0]) * 0.2, my = (b[3] - b[1]) * 0.2;
+      var x = Math.round((b[0] + mx) * w), y = Math.round((b[1] + my) * h);
+      var bw = Math.max(1, Math.round((b[2] - b[0] - 2 * mx) * w)), bh = Math.max(1, Math.round((b[3] - b[1] - 2 * my) * h));
+      out[k] = ShadeMath.patch(ctx.getImageData(x, y, bw, bh).data);
+    });
+    return out;
+  }
+
+  // Where the phone allows it: darken until the white paper is not washed out, then lock.
+  async function prepareLight() {
+    var locked = false;
+    if (can('exposureMode', 'continuous')) await setCamera({ exposureMode: 'continuous' });
+    if (can('whiteBalanceMode', 'continuous')) await setCamera({ whiteBalanceMode: 'continuous' });
+    var ec = caps.exposureCompensation;
+    if (ec && typeof ec.min === 'number') {
+      exposure = 0;
+      await setCamera({ exposureCompensation: 0 });
+      await wait(500);
+      for (var i = 0; i < 12; i++) {
+        var next = ShadeMath.nextExposure(grab().white, exposure, ec.min, ec.step);
+        if (next === exposure) break;
+        exposure = next;
+        await setCamera({ exposureCompensation: exposure });
+        await wait(600);
+      }
+    }
+    if (can('exposureMode', 'manual')) locked = await setCamera({ exposureMode: 'manual' });
+    if (can('whiteBalanceMode', 'manual')) await setCamera({ whiteBalanceMode: 'manual' });
+    if (locked) await wait(700);
+    return locked;
+  }
+
+  async function measure(swapped) {
+    if (busy || !track) return;
+    busy = true; $('measure').disabled = true; $('swap').disabled = true;
+    show('Measuring...', 'Hold the phone still.');
+    try {
+      if (!swapped) await prepareLight();  // the swap check keeps the same camera settings
+      var frames = [];
+      for (var i = 0; i < FRAMES; i++) {
+        var g = grab();
+        frames.push({ white: g.white, standard: swapped ? g.right : g.left, sample: swapped ? g.left : g.right });
+        await wait(120);
+      }
+      var r = ShadeMath.compare(frames);
+      if (r.problem) { show('Cannot measure', r.problem); return; }
+      var f = function (v) { return v.toFixed(1); }, note;
+      if (swapped && lastDeltaE !== null) {
+        note = ShadeMath.swapAgrees(lastDeltaE, r.deltaE)
+          ? 'Swap check OK: ' + f(lastDeltaE) + ' and ' + f(r.deltaE) + ' agree.'
+          : 'UNEVEN LIGHT: ' + f(lastDeltaE) + ' before, ' + f(r.deltaE) + ' after the swap. Do not trust this result. Move to even light and start again.';
+        lastDeltaE = null;
+      } else {
+        lastDeltaE = r.deltaE;
+        note = 'Now swap the two fabrics and press SWAP CHECK.';
+      }
+      show('dE ' + f(r.deltaE) + '  ' + r.verdict, 'Sample is: ' + r.direction +
+        '\nApproved L ' + f(r.standard.L) + ' a ' + f(r.standard.a) + ' b ' + f(r.standard.b) +
+        '\nSample L ' + f(r.sample.L) + ' a ' + f(r.sample.a) + ' b ' + f(r.sample.b) + '\n' + note);
+      record([new Date().toLocaleString('sv'), swapped ? 'swap check' : 'measure', r.deltaE.toFixed(2), r.verdict, r.direction.replace(/, /g, ' '),
+        f(r.standard.L), f(r.standard.a), f(r.standard.b), f(r.sample.L), f(r.sample.a), f(r.sample.b)].join(','));
+    } catch (e) {
+      show('Error', 'Something went wrong (' + (e && e.message || e) + '). Reload the page.');
+    } finally {
+      busy = false; $('measure').disabled = false; $('swap').disabled = lastDeltaE === null;
+    }
+  }
+
+  function record(line) {
+    try { localStorage.setItem(KEY, (localStorage.getItem(KEY) || '') + line + '\n'); } catch (e) { /* private mode: nothing is kept */ }
+  }
+
+  function save() {
+    var rows = '';
+    try { rows = localStorage.getItem(KEY) || ''; } catch (e) { rows = ''; }
+    if (!rows) { show('Nothing to save', 'Measure at least once first.'); return; }
+    var csv = 'time,type,dE2000,verdict,sample is,std L,std a,std b,sample L,sample a,sample b\n' + rows;
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    a.download = 'shade-cam-results.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
+  $('start').onclick = start;
+  $('measure').onclick = function () { measure(false); };
+  $('swap').onclick = function () { measure(true); };
+  $('save').onclick = save;
+  $('torch').onclick = async function () {
+    torch = !torch;
+    if (!(await setCamera({ torch: torch }))) torch = false;
+    $('torch').textContent = torch ? 'Torch: ON' : 'Torch: OFF';
+    lastDeltaE = null; $('swap').disabled = true;
+  };
+})();
+</script>
+</body>
+</html>
