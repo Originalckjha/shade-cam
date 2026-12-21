@@ -90,6 +90,24 @@
   #chips i { display: block; height: 44px; border-radius: 6px; margin-bottom: 5px; }
   #chips button[aria-pressed=true] { box-shadow: 0 0 0 3px #fff; }
   .hint { color: var(--soft); font-size: 14px; margin: 8px 0 0; }
+  #approvedlist button { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 8px; padding: 8px; text-align: left; font-weight: 400; }
+  #approvedlist i { width: 46px; height: 46px; border-radius: 6px; flex: none; box-shadow: 0 0 0 3px var(--booth); margin: 3px; }
+  #approvedlist span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #approvedlist small { display: block; color: var(--soft); }
+  .answer { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .answer h2 { font-size: 21px; line-height: 1.25; margin: 0; }
+  .answer .dot { width: 14px; height: 14px; }
+  #matchwho { overflow-wrap: anywhere; }
+  #matchwhy p { color: var(--soft); padding-left: .7em; text-indent: -.7em; }
+  #matchlist { margin-top: 10px; }
+  #matchlist > div + div { margin-top: 10px; }
+  #matchlist > div + div + div { border-top: 1px solid #6c6c6c; padding-top: 10px; }
+  #matchlist > div:first-child { margin-bottom: -6px; }
+  #matchlist p { margin: 4px 0 0; line-height: 1.3; }
+  .sides { display: grid; grid-template-columns: 1fr 1fr; font-size: 14px; line-height: 1.3; }
+  .sides i { height: 44px; margin-bottom: 4px; }        /* the two colours touch, so that the eye can see a small difference */
+  .sides i:first-child { border-radius: 6px 0 0 6px; }
+  .sides i:nth-child(2) { border-radius: 0 6px 6px 0; }
 
   .step { background: var(--panel); border-radius: 10px; padding: 12px; margin-top: 10px; }
   .step .state { margin-top: 4px; }
@@ -200,7 +218,7 @@
   <div class="row" id="spotrow" hidden><button id="whole">Whole area</button></div>
   <div class="row" id="whiterow" hidden><button id="photowhite">Set white from the photo</button></div>
   <div class="row"><input id="name" aria-label="Name or roll number" placeholder="Name or roll number" maxlength="60" autocomplete="off"><button id="save" style="flex:none">Save</button></div>
-  <div class="row"><button id="again" class="main">READ ANOTHER</button></div>
+  <div class="row"><button id="gomatch">Compare with approved</button><button id="again" class="main">READ ANOTHER</button></div>
   <details id="teachbox">
     <summary>Know the exact colour? Teach the app</summary>
     <p>Use a fabric or shade card whose code you have from a lab report or the maker. It corrects this colour and shades close to it.</p>
@@ -209,6 +227,24 @@
     <div class="row"><div id="typedswatch" class="empty" style="width:48px;height:48px;border-radius:6px;flex:none"></div><button id="teach" disabled>Teach this colour</button></div>
     <p id="teachnote" role="status"></p>
   </details>
+</section>
+
+<section data-in="choose">
+  <h2>Which is the approved fabric?</h2>
+  <p id="choosenote"></p>
+  <input id="find" aria-label="Find by name" placeholder="Find by name" autocomplete="off" autocapitalize="off" spellcheck="false" hidden>
+  <div id="approvedlist"></div>
+  <div class="row"><button id="choosecancel">Back to the codes</button></div>
+</section>
+
+<section data-in="match">
+  <div class="answer"><span class="dot" id="matchdot"></span><h2 id="matchhead" role="status"></h2></div>
+  <p id="matchwho"></p>
+  <div id="matchwhy"></div>
+  <div class="booth" id="matchlist"></div>
+  <p class="hint" id="matchhint"></p>
+  <div class="row"><button id="matchother">Other approved fabric</button><button id="matchback">Back to the codes</button></div>
+  <div class="row"><button id="matchagain" class="main">READ ANOTHER</button></div>
 </section>
 
 <section data-in="calibrate">
@@ -265,6 +301,7 @@
     <li>Always use the same paper, light and height.</li>
   </ol>
   <p><b>Prints:</b> lay the fabric so that all its colours show in the hole. You get a list with the code and share of each colour. For a large design, read several places. Colours that run into each other have no single code: tap the picture to read one place.</p>
+  <p><b>Compare with the approved fabric:</b> read the approved fabric, type its name and press Save. Then read the sample in the same light and press Compare with approved. Every colour is compared with its partner. Read prints at the same part of the design.</p>
   <p>A phone is a good guide, not a lab instrument. Trust the code more than the screen: True Tone and Night Shift change how colours look on the phone.</p>
   <p>Pictures and codes stay on this phone. Nothing is uploaded.</p>
 </details>
@@ -278,10 +315,10 @@
     <li>Swap the two fabrics and press SWAP CHECK. If it says UNEVEN LIGHT, do not trust the result.</li>
   </ol>
   <p>This is a rough guide. Below about dE 1.5 a phone camera cannot tell.</p>
-  <p><b>Prints:</b> this compares only the average of the pattern. For a print, use Read colour and compare the code of every colour.</p>
+  <p><b>Prints:</b> this compares only the average of the pattern. For a print, use Read colour: save the approved fabric there, then read the sample and press Compare with approved.</p>
 </details>
-<p id="about">Version 2.1</p>
-<script src="shade-math.js?v=2.1"></script>
-<script src="app.js?v=2.1"></script>
+<p id="about">Version 2.2</p>
+<script src="shade-math.js?v=2.2"></script>
+<script src="app.js?v=2.2"></script>
 </body>
 </html>

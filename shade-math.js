@@ -607,7 +607,7 @@
     var w = s.w, h = s.h, n = w * h, even = s.even, raw = s.raw, i, k;
     var cells = [], inside = [];
     for (i = 0; i < n; i++) { cells.push(i); if (s.flat[i]) inside.push(i); }
-    var out = { colours: [], owner: null, flat: inside.length / n, blend: false };   // blend: some colours run into each other
+    var out = { colours: [], owner: null, flat: inside.length / n, blend: false, rest: false };   // blend: some colours run into each other; rest: the list is not all there is
     if (out.flat < 0.1) return out;       // too fine: nowhere is one colour seen on its own
     function apart(c, p) { var d0 = even[3 * c] - p[0], d1 = even[3 * c + 1] - p[1], d2 = even[3 * c + 2] - p[2]; return Math.sqrt(d0 * d0 + d1 * d1 + d2 * d2); }
     function distance(p, q) { var x = p[0] - q[0], y = p[1] - q[1], z = p[2] - q[2]; return Math.sqrt(x * x + y * y + z * z); }   // Math.hypot is slow
@@ -700,6 +700,11 @@
       q.label = l; out.colours.push(q);
     });
     out.colours.sort(function (p, q) { return q.share - p.share; });
+    // Mixed again in their shares, the colours must give the average of the picture. If not, something is missing in the list.
+    var all = out.colours.reduce(function (t, q) { return t + q.share; }, 0), mixed = [0, 0, 0], real = [0, 0, 0];
+    out.colours.forEach(function (q) { for (var j = 0; j < 3; j++) mixed[j] += q.lin[j] * q.share / all; });
+    for (i = 0; i < 3 * n; i++) real[i % 3] += raw[i] / n;
+    out.rest = !all || deltaE2000(linearToLab(mixed[0], mixed[1], mixed[2]), linearToLab(real[0], real[1], real[2])) > (out.colours.length > 1 ? 2 : out.flat < 0.6 ? 4 : 2.5);
     var place = {}; out.colours.forEach(function (q, j) { place[q.label] = j; });
     out.owner = owner.map(function (l) { return place[l] === undefined ? -1 : place[l]; });
     return out;
@@ -779,12 +784,105 @@
     return out;
   }
 
+  // ---------- a sample against its approved fabric, colour by colour ----------
+  // Smallest total cost when every row of a square table gets a column of its own (Hungarian method). out[row] = column
+  function assign(cost) {
+    var n = cost.length, u = new Float64Array(n + 1), v = new Float64Array(n + 1), p = new Int16Array(n + 1), way = new Int16Array(n + 1), out = [], i, j;
+    for (i = 1; i <= n; i++) {
+      var low = new Float64Array(n + 1).fill(Infinity), used = new Uint8Array(n + 1), at = 0;
+      p[0] = i;
+      do {
+        var row = p[at], step = Infinity, next = 0; used[at] = 1;
+        for (j = 1; j <= n; j++) if (!used[j]) {
+          var c = cost[row - 1][j - 1] - u[row] - v[j];
+          if (c < low[j]) { low[j] = c; way[j] = at; }
+          if (low[j] < step) { step = low[j]; next = j; }
+        }
+        for (j = 0; j <= n; j++) if (used[j]) { u[p[j]] += step; v[j] -= step; } else low[j] -= step;
+        at = next;
+      } while (p[at]);
+      do { var back = way[at]; p[at] = p[back]; at = back; } while (at);
+    }
+    for (j = 1; j <= n; j++) out[p[j] - 1] = j - 1;
+    return out;
+  }
+
+  // Which colour of the sample belongs to which approved colour? Each is used once at most, and the pairs with the smallest
+  // total difference win: in a print that came out darker all over, every shade then still meets its own partner.
+  var FAR = 20;       // colours further apart than this (dE) are not one colour that changed, but two colours
+  var AREA = 5;       // the share moves with the place that was read, so it only decides between close calls
+  function pairUp(a, s) {
+    var n = a.length, m = s.length, size = n + m;
+    var off = a.map(function (p) { return s.map(function (q) { return deltaE2000(p.lab, q.lab); }); });
+    if (n === 1 && m === 1) return [{ a: 0, s: 0, deltaE: off[0][0], near: false }];      // two plain fabrics always belong together
+    // the extra rows and columns stand for "no partner"
+    function solved(no) {
+      var cost = [], total = 0, i, j;
+      for (i = 0; i < size; i++) { cost.push([]); for (j = 0; j < size; j++) cost[i].push(i < n && j < m ? (no && no.a === i && no.s === j ? 1e6 : off[i][j] + AREA * Math.abs(a[i].share - s[j].share)) : i < n || j < m ? FAR / 2 : 0); }
+      var partner = assign(cost); partner.forEach(function (j, i) { total += cost[i][j]; });
+      return { partner: partner, total: total };
+    }
+    var best = solved(null), pairs = [];
+    best.partner.slice(0, n).forEach(function (j, i) { if (j < m) pairs.push({ a: i, s: j, deltaE: off[i][j], near: false }); });
+    // near: with other partners the total is almost as small, so nobody can say which colours belong together
+    pairs.forEach(function (p) {
+      var other = solved(p);
+      p.near = other.total - best.total < 2 && (other.partner[p.a] < m || other.partner.indexOf(p.s) < n);
+    });
+    return pairs;
+  }
+
+  // One saved entry in the form the comparison needs. 2.0 saved one colour only; 2.1 added share, about and all colours of a
+  // print; 2.2 added doubts (what made the reading less than sure) and the camera.
+  function fabricOf(e) {
+    var how = String(e.how || '').split(', '), doubts = (e.doubts || ['old']).slice(), print = !!e.colours;
+    var colours = (e.colours || [e]).map(function (c) { return { hex: c.hex, lab: { L: c.lab[0], a: c.lab[1], b: c.lab[2] }, share: print ? (c.share || 0) / 100 : 1, about: !!c.about }; });
+    if (how[0] === 'photo') doubts.push('photo'); else if (!/^white paper/.test(how[0])) doubts.push('white');
+    if (how.length > 1) doubts.push('part');                        // only one spot, or one colour of a pattern, was saved
+    if (print && colours.length === 1 && doubts.indexOf('rest') < 0) doubts.push('rest');
+    if (colours.some(function (c) { return c.about; })) doubts.push('about');
+    return { colours: colours, how: how[0], camera: e.camera, doubts: doubts, kind: print ? (colours.length > 1 ? 'colours' : 'main') : doubts.indexOf('fine') >= 0 ? 'average' : 'plain' };
+  }
+
+  // With one of these, no number in the comparison can be trusted. The others only forbid to call the two the same.
+  var WEAK = ['photo', 'white', 'how', 'camera', 'changed', 'blend', 'kind', 'part'];
+  // approved, sample = entries as they are saved. state: 'same' = every colour has its partner, shows no clear difference and
+  // nothing speaks against either reading; 'likely' = no difference found, but there are doubts; 'unsure' = no answer possible;
+  // 'differs' = at least one clear pair differs; 'other' = a colour has no partner. why = the doubts: { code, side }
+  function compareFabrics(approved, sample) {
+    var a = fabricOf(approved), s = fabricOf(sample), why = [], found = pairUp(a.colours, s.colours);
+    function doubt(code, side) { why.push({ code: code, side: side || '' }); }
+    function differ(d) { return verdict(d) !== verdict(0); }
+    function rank(p) { return !differ(p.deltaE) ? 2 : p.about ? 1 : 0; }      // what the headline speaks about comes first
+    var pairs = found.map(function (p) {
+      var x = a.colours[p.a], y = s.colours[p.s];
+      return { approved: x, sample: y, deltaE: p.deltaE, verdict: verdict(p.deltaE), direction: direction(x.lab, y.lab), about: x.about || y.about, near: p.near };
+    }).sort(function (p, q) { return rank(p) - rank(q) || q.deltaE - p.deltaE; });
+    function alone(list, side) { return list.filter(function (c, i) { return !found.some(function (p) { return p[side] === i; }); }); }
+    var part = a.doubts.indexOf('part') >= 0, missing = alone(a.colours, 'a'), extra = alone(s.colours, 's');
+
+    ['photo', 'white'].forEach(function (code) { if (a.doubts.indexOf(code) >= 0) doubt(code, 'approved'); if (s.doubts.indexOf(code) >= 0) doubt(code, 'sample'); });
+    if (!why.length && a.how !== s.how) doubt('how');
+    if (!why.length && a.camera && s.camera && a.camera !== s.camera) doubt('camera');
+    // an average and a list of single colours are different things; a plain fabric goes with both, because there they are the same
+    if (a.kind !== s.kind && (a.kind === 'main' || s.kind === 'main' || (a.kind !== 'plain' && s.kind !== 'plain'))) doubt('kind');
+    [[a, 'approved'], [s, 'sample']].forEach(function (x) { x[0].doubts.forEach(function (code) { if (code !== 'photo' && code !== 'white') doubt(code, x[1]); }); });
+    if (pairs.some(function (p) { return p.near; })) doubt('near');
+    if (a.kind === 'colours' && s.kind === 'colours' && pairs.some(function (p) { return Math.abs(p.approved.share - p.sample.share) > 0.2; })) doubt('share');
+
+    var sure = pairs.filter(function (p) { return !p.about; }), worst = sure.length ? sure[0] : null, left = missing.concat(part ? [] : extra);
+    var state = why.some(function (w) { return WEAK.indexOf(w.code) >= 0; }) ? 'unsure' : left.some(function (c) { return !c.about; }) ? 'other'
+      : worst && differ(worst.deltaE) ? 'differs' : !why.length ? 'same' : left.length || pairs.some(function (p) { return differ(p.deltaE); }) ? 'unsure' : 'likely';
+    return { state: state, why: why, pairs: pairs, missing: missing, extra: part ? [] : extra, skipped: part ? extra : [],
+      verdict: worst ? worst.verdict : '', count: worst ? sure.filter(function (p) { return p.verdict === worst.verdict; }).length : 0 };
+  }
+
   var api = { toLinear: toLinear, patch: patch, linearToLab: linearToLab, deltaE2000: deltaE2000, direction: direction,
               verdict: verdict, compare: compare, nextExposure: nextExposure, swapAgrees: swapAgrees,
               GUIDE: GUIDE, PAPER: PAPER, BASIC: BASIC, CHART_LAB: CHART_LAB, toScreen: toScreen, labToLinear: labToLinear, describe: describe,
               parseColour: parseColour, linearise: linearise, readWindow: readWindow, readWhite: readWhite, readChart: readChart,
               applyProfile: applyProfile, profileLab: profileLab, fitProfile: fitProfile, checkProfile: checkProfile,
               corrected: corrected, colourOf: colourOf, steady: steady, combine: combine, study: study, findColours: findColours, areaAt: areaAt, shadeAt: shadeAt,
-              windowPicture: windowPicture, toPixels: toPixels, tint: tint };
+              windowPicture: windowPicture, toPixels: toPixels, tint: tint, pairUp: pairUp, compareFabrics: compareFabrics };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.ShadeMath = api;
 })(typeof self !== 'undefined' ? self : this);

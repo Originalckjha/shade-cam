@@ -1,7 +1,7 @@
 // Shade Cam: camera and screens. All colour maths is in shade-math.js.
 (function () {
   'use strict';
-  var M = window.ShadeMath, VERSION = '2.1', G = M.GUIDE;
+  var M = window.ShadeMath, VERSION = '2.2', G = M.GUIDE;
   var $ = function (id) { return document.getElementById(id); };
   var video = $('video'), canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
   var cam = { track: null, caps: {}, label: '', wb: false, ae: false, torch: false };
@@ -215,7 +215,7 @@
     cam = { track: track, caps: track.getCapabilities ? track.getCapabilities() : {}, label: track.label || 'camera', wb: false, ae: false, torch: false };
     track.onended = function () {
       cam.track = null; whiteNow = false;
-      if (mode !== 'result') setMode(home);
+      if (['result', 'choose', 'match'].indexOf(mode) < 0) setMode(home);
       show('Camera stopped', 'Press Start camera.');
     };
   }
@@ -284,7 +284,7 @@
     var ec = cam.caps.exposureCompensation, value = 0;
     if (ec && typeof ec.min === 'number') {
       await setCamera({ exposureCompensation: 0 });
-      await wait(500);
+      await wait(1200);                                              // a picture from before this change is darker and would look fine
       for (var i = 0; i < 12; i++) {
         var next = M.nextExposure(paper(), value, ec.min, ec.step);
         if (next === value) break;
@@ -461,7 +461,17 @@
     c.width = p.w; c.height = p.h;
     c.getContext('2d').putImageData(new ImageData(d, p.w, p.h), 0, 0);
   }
-  function how() { return now.from === 'photo' ? 'photo' : (now.white ? (now.chart ? 'white paper + chart' : 'white paper') : 'not calibrated') + (now.spot ? ', one spot' : ''); }
+  function how(spot) {
+    var used = now.pattern ? (spot ? [now.colour] : now.palette) : [now.whole || now.colour], taught = now.from === 'camera' && used.some(function (c) { return c.taught; });
+    return (now.from === 'photo' ? 'photo' : now.white ? (now.chart ? 'white paper + chart' : 'white paper') : 'not calibrated') + (taught ? ' + taught colour' : '') + (spot ? ', one spot' : '');
+  }
+  // What makes this reading less than sure. It is saved with the codes, because a later comparison has to know it.
+  function doubts() {
+    var d = now.warning ? [now.warning] : [];
+    if (now.pattern) { if (now.found.blend) d.push('blend'); if (now.found.rest) d.push('rest'); }
+    else if (now.from === 'camera') { if (now.whole.spread > 1) d.push('moved'); if (now.found.flat < 0.6) d.push('fine'); }
+    return d;
+  }
   function percent(c) { return c.share < 0.01 ? 'under 1\u00a0%' : Math.round(c.share * 100) + '\u00a0%'; }
 
   function showCodes() {
@@ -522,7 +532,7 @@
     var photo = now.from === 'photo';
     $('pair').classList.toggle('photo', photo);
     $('pair').classList.toggle('print', !photo && now.pattern);
-    $('whiterow').hidden = !photo;
+    $('whiterow').hidden = !photo; $('gomatch').hidden = photo;      // the light in a photo is not corrected, so it cannot be judged
     text('again', photo ? 'BACK TO CAMERA' : 'READ ANOTHER');
     text('shotcap', photo ? 'Tap the photo to read a spot' : now.pattern ? 'Tap any part of the print to read it' : 'Fabric. Tap to read one spot');
     $('name').value = ''; $('typed').value = ''; text('teachnote', ''); $('teachbox').open = false; showTyped();
@@ -605,14 +615,20 @@
   function entry(c) {
     return { hex: c.hex, rgb: c.rgb, lab: [c.lab.L, c.lab.a, c.lab.b].map(function (v) { return Math.round(v * 10) / 10; }), share: c.share === undefined ? '' : Math.round(c.share * 1000) / 10, about: !!c.about };
   }
-  $('save').onclick = function () {
-    if ($('save').textContent !== saveName()) return;   // this one is saved already
-    var all = now.pattern && !now.spot, e = entry(all ? now.palette[0] : now.colour);
-    e.t = Date.now(); e.name = $('name').value.trim() || (all ? 'Print ' : 'Colour ') + (saved.length + 1); e.how = how();
+  // The reading the way it is saved. spot = only the place that was tapped, otherwise the whole fabric
+  function asEntry(spot) {
+    var all = now.pattern && !spot, e = entry(all ? now.palette[0] : spot ? now.colour : now.whole);
+    e.how = how(spot); e.doubts = doubts(); e.camera = now.from === 'camera' ? cam.label : '';
     e.spread = now.from === 'camera' && !now.pattern ? Math.round(now.whole.spread * 100) / 100 : '';
     if (all) e.colours = now.palette.map(entry);
-    saved.unshift(e);
-    saved = saved.slice(0, 500);
+    return e;
+  }
+  $('save').onclick = function () {
+    if ($('save').textContent !== saveName()) return;   // this one is saved already
+    var e = asEntry(!!now.spot);
+    e.t = Date.now(); e.name = $('name').value.trim() || (e.colours ? 'Print ' : 'Colour ') + (saved.length + 1);
+    saved.unshift(e); (now.mine = now.mine || []).push(e);
+    saved = saved.filter(function (s, i) { return i < 500 || s.used; });      // a fabric that was used as the approved one stays
     now.kept = keep('shadecam-colours', saved) ? saveKey() : '';
     text('save', now.kept ? 'Saved' : 'Not kept');
     showSaved(); refresh();
@@ -637,6 +653,95 @@
       row.appendChild(sw); row.appendChild(info); row.appendChild(cp); row.appendChild(del); $('savedlist').appendChild(row);
     });
   }
+
+  // ---------- compare with an approved fabric, colour by colour ----------
+  // Why the page does not simply call the two the same. # = which fabric it is about
+  var WHY = {
+    photo: 'The colours of # come from a photo. Its light is not corrected, so this is only a rough guide.',
+    white: 'White paper was not calibrated for #. Calibrate white and read again.',
+    camera: 'The approved fabric was read with another camera lens. Read it again and save it.',
+    kind: 'One was read colour by colour, the other only as an average or a main colour. Read both again from the same height.',
+    changed: 'The light had changed for #. Calibrate white and read again.',
+    blend: 'Some colours of # run into each other, so they have no single code.',
+    part: 'Only one spot or colour of the approved fabric was saved. Read all of it and save it again.',
+    old: 'The approved fabric was saved by an older version of this page, which kept less information. Read it again and save it.',
+    rest: 'A small detail or a colour of # may be missing in the list.',
+    about: 'Codes marked "approx." belong to small details and are not exact.',
+    fine: 'Fine pattern or mixed yarns: only the average colour was compared, so one wrong colour can hide in it.',
+    moved: 'The phone moved while # was read. Hold it steadier and read again.',
+    slope: 'The light was a little uneven for #.',
+    same: 'The colour of # is the same as the white paper. Was the fabric in the inner box?',
+    near: 'Some colours are so close to each other that other pairs are possible too.',
+    share: 'Some colours do not cover the same area in both. Read both at the same part of the design.'
+  };
+  function several(n, what) { return n + ' ' + what + (n === 1 ? '' : 's'); }
+
+  function showChoice() {
+    var mine = now.mine || [], list = saved.filter(function (s) { return mine.indexOf(s) < 0; }), find = list.length > 6 ? $('find').value.trim().toLowerCase() : '';
+    $('find').hidden = list.length < 7;
+    text('choosenote', (list.length ? 'Tap it in the list.' : 'No approved fabric is saved yet. Read the approved fabric, type its name and press Save. Then read the sample and come back here.') + (mine.length ? ' The reading on the screen is not in this list.' : ''));
+    $('approvedlist').textContent = '';
+    // the one used last comes first, because many samples are checked against the same fabric
+    list.sort(function (p, q) { return (q.used || 0) - (p.used || 0) || q.t - p.t; }).forEach(function (s) {
+      if (String(s.name).toLowerCase().indexOf(find) < 0) return;
+      var b = make('button'), sw = make('i'), info = make('span');
+      sw.style.background = s.colours ? stripes(s.colours) : s.hex;
+      info.appendChild(make('b', '', s.name)); info.appendChild(make('small', '', (s.colours ? several(s.colours.length, 'colour') : s.hex) + ' \u00b7 ' + when(s.t)));
+      b.onclick = function () { showMatch(s); };
+      b.appendChild(sw); b.appendChild(info); $('approvedlist').appendChild(b);
+    });
+  }
+
+  // One row: the approved colour on the left, the sample on the right. A colour without a partner has an empty side
+  function matchRow(x, y, head, body, shares) {
+    var row = make('div'), sides = make('div', 'sides'), p = make('p');
+    [x, y].forEach(function (c) { var sw = make('i', c ? '' : 'empty'); if (c) sw.style.background = c.hex; sides.appendChild(sw); });
+    [x, y].forEach(function (c) { sides.appendChild(make('span', c ? 'code' : '', c ? c.hex + (shares ? ' ' + percent(c) : '') + (c.about ? ' approx.' : '') : 'none')); });
+    p.appendChild(make('b', '', head)); if (body) { p.appendChild(make('br')); p.appendChild(document.createTextNode(body)); }
+    row.appendChild(sides); row.appendChild(p); $('matchlist').appendChild(row);
+  }
+  function plainWords(v) { return v.charAt(0) + v.slice(1).toLowerCase(); }
+
+  function showMatch(s) {
+    var sample = asEntry(false), r = M.compareFabrics(s, sample), n = r.pairs.length, gone = r.missing.length, more = r.extra.length, print = !!(s.colours || sample.colours), notes = [], said = {};
+    s.used = Date.now(); keep('shadecam-colours', saved);
+    $('matchdot').className = 'dot' + (r.state === 'same' ? ' ok' : '');
+    text('matchhead', r.state === 'same' ? (n > 1 ? 'All ' + n + ' colours match' : plainWords(r.verdict))
+      : r.state === 'likely' ? 'No difference found, but not sure'
+      : r.state === 'differs' ? plainWords(r.verdict) + (n > 1 ? ' in ' + r.count + ' of ' + n + ' colours' : '')
+      : r.state === 'other' ? (gone && more ? several(gone, 'colour') + ' not seen, ' + more + ' extra' : gone ? several(gone, 'colour') + ' not seen in the sample' : several(more, 'extra colour') + ' in the sample')
+      : 'Not sure');
+    text('matchwho', 'Approved: ' + s.name + ' (' + when(s.t) + ')');
+
+    // with a good result this must be read first, in other cases it comes last
+    var limits = print ? 'Not checked: lines and dots smaller than about 3\u00a0mm, and whether each colour is in the right place of the design.' : '';
+    if (print && (r.state === 'same' || r.state === 'likely')) notes.push('Only ' + (n > 1 ? 'these ' + n + ' colours were' : 'this colour was') + ' compared. If you see more colours in the print, the result is not complete.');
+    if (r.state === 'same' && print) notes.push(limits);
+    var outside = gone || more ? 'Is a colour only outside the hole? Lay both fabrics flat, show the same part of the design and read again.' : '';
+    if (outside && r.state === 'other') notes.push(outside);
+    r.why.forEach(function (w) {
+      if (said[w.code]) return; said[w.code] = true;
+      var about = r.why.filter(function (q) { return q.code === w.code; });
+      notes.push(w.code === 'how' ? 'The two were calibrated differently (approved: ' + s.how + ', sample: ' + sample.how + '). Read the approved fabric again and save it.'
+        : (WHY[w.code] || 'There is a doubt about the reading of #. Read it again.').replace('#', about.length > 1 ? 'both fabrics' : w.side === 'approved' ? 'the approved fabric' : 'the sample'));
+    });
+    if (outside && r.state !== 'other') notes.push(outside);
+    $('matchwhy').textContent = ''; notes.forEach(function (t) { $('matchwhy').appendChild(make('p', '', '\u2022 ' + t)); });
+
+    $('matchlist').textContent = '';
+    var top = make('div', 'sides'); top.appendChild(make('b', '', 'Approved')); top.appendChild(make('b', '', 'Sample')); $('matchlist').appendChild(top);
+    r.missing.forEach(function (c) { matchRow(c, null, 'Missing', 'Not seen in the sample', print); });
+    r.extra.forEach(function (c) { matchRow(null, c, 'Extra', 'Not in the approved fabric', print); });
+    r.pairs.forEach(function (p) { matchRow(p.approved, p.sample, 'dE ' + f1(p.deltaE) + '  ' + plainWords(p.verdict), p.direction === 'Same' ? '' : 'Sample is: ' + p.direction, print); });
+    r.skipped.forEach(function (c) { matchRow(null, c, 'Not compared', 'This colour was not saved for the approved fabric', print); });
+    text('matchhint', (r.state === 'same' || !print ? '' : limits + ' ') + 'A phone camera cannot tell differences below about dE 1.5.');
+    setMode('match');
+  }
+
+  $('gomatch').onclick = $('matchother').onclick = function () { $('find').value = ''; showChoice(); setMode('choose'); };
+  $('find').oninput = showChoice;
+  $('choosecancel').onclick = $('matchback').onclick = function () { setMode('result'); };
+  $('matchagain').onclick = function () { setMode('colour'); };
 
   // A name that starts like a formula must stay text in Excel
   function cellText(v) { v = String(v); if (/^[=+\-@]/.test(v) && isNaN(v)) v = "'" + v; return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
@@ -778,7 +883,7 @@
       var light = frames[frames.length - 1].white, cloth = grab(960) ? clothIn('left', light) + ' ' + clothIn('right', light) : '', print = /print/.test(cloth), note;
       if (print) {
         lastDeltaE = null;
-        note = 'This is a print. Only the average of the pattern was compared, so one wrong colour can hide in it. Read each fabric in "Read colour" and compare the code of every colour.';
+        note = 'This is a print. Only the average of the pattern was compared, so one wrong colour can hide in it. To compare every colour, read the approved fabric in "Read colour" and save it. Then read the sample there and press "Compare with approved".';
       } else if (swapped && lastDeltaE !== null) {
         note = M.swapAgrees(lastDeltaE, r.deltaE)
           ? 'Swap check OK: ' + f1(lastDeltaE) + ' and ' + f1(r.deltaE) + ' agree.'
